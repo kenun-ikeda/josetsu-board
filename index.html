@@ -436,9 +436,16 @@
   .shift-tbl thead th.today .dnum{color:#b8690a}
   .shift-tbl td.cell.today{background:#fffaf0}
   .shift-tbl td.cell.today.c-toki{background:#cfe8f7} .shift-tbl td.cell.today.c-kyu{background:#d9d9d9}
-  .shift-tbl .tot-row.tot-night td{background:#eef2fb}
-  .shift-tbl .tot-row.tot-night td.stick{background:#eef2fb}
-  .shift-tbl tr.nightrow .name-col{box-shadow:inset 3px 0 0 #c3d2e8}
+  /* 夜勤の行：名前列（一番左）だけ濃いめ＋太い左線＋太字で区別（データ欄は塗らない） */
+  .shift-tbl tr.nightrow .name-col{background:#ccd8f0;box-shadow:inset 6px 0 0 #2f4a93}
+  .shift-tbl tr.nightrow .name-in{color:#1f336e;font-weight:800;background:transparent}
+  .shift-tbl tr.night-start .name-col{border-top:3px solid #2f4a93}  /* 日勤↔夜勤の区切り（名前列） */
+  .shift-tbl .tot-row.tot-night td.stick{background:#ccd8f0;color:#1f336e;box-shadow:inset 6px 0 0 #2f4a93;font-weight:800}
+  .shift-tbl .tot-row.tot-night td{color:#1f336e}
+  .shift-month-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 8px}
+  .night-ctrl{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)}
+  .night-ctrl label{font-weight:700}
+  .night-ctrl select{font-family:inherit;font-size:12px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:#fff;color:#23356e}
   .shift-palette-wrap{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
   .pal-caption{font-size:12px;color:var(--muted);font-weight:700}
   .shift-palette{display:inline-flex;gap:6px;flex-wrap:wrap}
@@ -452,7 +459,7 @@
   .row-fill{flex-shrink:0;border:1px solid var(--accent);color:var(--accent);background:#fff;border-radius:5px;padding:3px 6px;font-size:11px;font-weight:700;cursor:pointer;font-family:inherit}
   .row-fill:hover{background:#eef4fa}
   .shift-month{margin-bottom:22px}
-  .shift-month-title{font-size:14px;color:var(--accent);margin:0 0 8px;font-weight:800}
+  .shift-month-title{font-size:14px;color:var(--accent);margin:0;font-weight:800}
   .shift-print-title{display:none}
 
   /* ---------- site links ---------- */
@@ -2148,6 +2155,8 @@ let UNPAN_SAVED = null;            // {img:{east,west}, plan:{east:{cols,rows}, 
 const UNPAN_DEFAULT_COLS = { east:['北日本','小機','開北','ケンウン'], west:['北日本','小機','開北','陸奥','みらい'] };
 function unpanRegionKey(r){ return Number(r)===4 ? 'west' : 'east'; }
 let SHIFTS = [];                   // 勤務予定 [{row, ym, idx, name, days:[31]}]
+let SHIFT_NIGHT = {};              // 月ごとの夜勤区切り { ym: 夜勤開始行idx(1-15) | 'none' }（未設定=自動：空行で区切り）。idx=90の設定行で全員共有保存
+const SHIFT_NIGHT_IDX = 90;        // 夜勤区切りを保存する専用行（表示1〜15には出ない番号）
 let SHIFT_NENDO = null;            // 選択中の年度（令和X の X）
 let SHIFT_MONTH = null;            // 選択中の月（11,12,1,2,3）
 let SHIFT_PAINT = '通';            // パレットで選択中の入力状態（''消去/'通'/'時'/'休'）
@@ -2275,17 +2284,33 @@ const mockStore = {
     {row:4, name:'南公園周辺', plan:'2月上旬', planStart:isoFromToday(8),  planEnd:'',               doneDate:'',              manager:'',     x:48, y:72, note:'', map:2}
   ],
   shifts: (function(){
-    const ym = 'Y' + (nendoNum(mockCurrentNendo())+2018) + 'M11'; // 現年度の11月（日付化しないキー）
-    function mk(idx, name, pairs){
+    const base = nendoNum(mockCurrentNendo())+2018;
+    const ym11 = 'Y' + base + 'M11';  // 11月（日付化しないキー）
+    const ym12 = 'Y' + base + 'M12';  // 12月
+    function mk(ym, idx, name, pairs){
       const days = new Array(31).fill('');
-      pairs.forEach(function(p){ days[p[0]-1] = p[1]; });
-      return {row: idx+1, ym: ym, idx: idx, name: name, days: days};
+      (pairs||[]).forEach(function(p){ days[p[0]-1] = p[1]; });
+      return {row: null, ym: ym, idx: idx, name: name, days: days};
     }
-    return [
-      mk(1, '山田', [[1,'通'],[2,'通'],[3,'休'],[4,'通'],[5,'時']]),
-      mk(2, '鈴木', [[1,'時'],[2,'通'],[3,'通'],[5,'休']]),
-      mk(3, '高橋', [[1,'休'],[2,'時'],[4,'通']])
-    ];
+    function on(list){ return list.map(function(d){ return [d,'通']; }); }
+    const out = [];
+    // 11月：日勤5名 →(空行idx6)→ 夜勤3名。自動区切り（空行）のデモ。
+    out.push(mk(ym11,1,'山田 太郎', on([4,5,6,7,11,12,13,14,17,18])));
+    out.push(mk(ym11,2,'鈴木 一郎', on([4,5,6,10,11,12,13,17,18,19])));
+    out.push(mk(ym11,3,'高橋 次郎', [[4,'通'],[5,'時'],[6,'通'],[11,'休'],[12,'通'],[13,'通']]));
+    out.push(mk(ym11,4,'田中 三郎', on([5,6,7,12,13,14,19,20])));
+    out.push(mk(ym11,5,'伊藤 四郎', on([4,6,11,13,18,20])));
+    // idx6 は空＝日勤/夜勤の区切り
+    out.push(mk(ym11,7,'夜勤・佐藤', on([3,10,17,24])));
+    out.push(mk(ym11,8,'夜勤・渡辺', on([3,4,10,11,17,18])));
+    out.push(mk(ym11,9,'夜勤・中村', on([4,11,18,25])));
+    // 12月：15名フル（空行なし）＋「夜勤開始」を11行目に明示設定（idx=90 の設定行）したデモ。
+    const dayD=['丸山 大吾','久保 弘師','木本 音博','札幌緑興','小橋北豊','池田 孝路','陸奥建設','久保 智恵美','ケンウン','北日本 鈴木'];
+    dayD.forEach(function(n,i){ out.push(mk(ym12,i+1,n, on([2,3,5,8,9,10,12,15,16,19,22,23]))); });
+    const nightD=['ケンウン真名瀬','開北工業','陸奥建設','ケンウン中屋敷','北海メンテナンス'];
+    nightD.forEach(function(n,i){ out.push(mk(ym12,i+11,n, on([4,5,11,12,18,19,25,26]))); });
+    out.push(mk(ym12,90,'N11',[]));  // 夜勤開始＝11行目（ケンウン真名瀬 から）
+    return out;
   })(),
   notices: [
     {row:3, ts:'2026-01-05 08:30', name:'管理部', body:'今週は寒波の予報です。除雪機械の点検・燃料補給を早めにお願いします。'},
@@ -3683,6 +3708,11 @@ function renderShift(){
   const yearSel = document.getElementById('shift-year');
   if(!yearSel) return;
   if(SHIFT_NENDO==null) SHIFT_NENDO = nendoNum(CONFIG.year) || currentNendoNum();
+  // 夜勤区切り設定（idx=90の設定行）を SHIFTS から読み直す
+  SHIFT_NIGHT = {};
+  SHIFTS.forEach(function(s){
+    if(Number(s.idx)===SHIFT_NIGHT_IDX){ var m=String(s.name||'').match(/^N(\d+)$/); if(m){ var n=Number(m[1]); SHIFT_NIGHT[s.ym] = (n===0)?'none':n; } }
+  });
   // 年度セレクタ（現年度-1〜+2、選択中を含める）
   const cur = currentNendoNum();
   const yset = [];
@@ -3743,26 +3773,36 @@ function renderShiftMonthTable(month){
   }
   head += '<th class="sum-col">出勤</th></tr>';
 
-  // 行データ取得（空欄の職員行＝日勤と夜勤の区切り。最初の空行より上＝日勤、下＝夜勤）
+  // 行データ取得
   const rows = [];
   for(let idx=1; idx<=SHIFT_ROWS; idx++){ const rec=shiftRowFor(ym, idx); rows.push({idx:idx, name:rec?rec.name:'', days:rec?rec.days:[]}); }
+  // 夜勤の区切り：設定（SHIFT_NIGHT[ym]）が最優先。未設定なら従来どおり「最初の空行」で自動区切り。
+  const nmode = SHIFT_NIGHT[ym];                                   // 数値(夜勤開始行) / 'none' / undefined
+  const explicitIdx = (typeof nmode==='number' && nmode>=1) ? nmode : null;
   let splitAt = -1, seen = false;
   for(let k=0; k<rows.length; k++){ const nm=String(rows[k].name||'').trim(); if(nm){ seen=true; } else if(seen){ splitAt=k; break; } }
-  function isNight(k){ return splitAt>=0 && k>splitAt; }
-  const hasNight = (splitAt>=0) && rows.some(function(r,k){ return isNight(k) && String(r.name||'').trim(); });
+  function isNight(k){
+    if(nmode==='none') return false;
+    if(explicitIdx!=null) return (k+1) >= explicitIdx;            // この行から下が夜勤
+    return splitAt>=0 && k>splitAt;                              // 自動：空行より下が夜勤
+  }
+  const hasNight = (nmode==='none') ? false
+    : (explicitIdx!=null ? true
+    : ((splitAt>=0) && rows.some(function(r,k){ return isNight(k) && String(r.name||'').trim(); })));
 
   const dayTot = new Array(ndays).fill(0);
   const nightTot = new Array(ndays).fill(0);
   let body = '';
   rows.forEach(function(r,k){
     const name = r.name || '', days = r.days || [], night = isNight(k);
+    const nightStart = night && !isNight(k-1);   // 夜勤の先頭行（区切り線を引く）
     let rowSum = 0, cells = '';
     for(let d=1; d<=ndays; d++){
       const code = days[d-1] || '';
       if(code==='通' || code==='時'){ rowSum++; if(night) nightTot[d-1]++; else dayTot[d-1]++; }
       cells += '<td class="cell '+cellCls(code)+' '+wcls(d)+'" data-month="'+month+'" data-idx="'+r.idx+'" data-day="'+d+'">'+cellSym(code)+'</td>';
     }
-    body += '<tr'+(night?' class="nightrow"':'')+'>'
+    body += '<tr class="'+(night?'nightrow':'')+(nightStart?' night-start':'')+'">'
       + '<td class="stick name-col"><div class="name-cell">'
       +   '<input class="name-in" data-month="'+month+'" data-idx="'+r.idx+'" value="'+esc(name)+'" placeholder="職員名">'
       +   '<button type="button" class="row-fill edit-only" data-month="'+month+'" data-idx="'+r.idx+'" title="選択中の状態で全日を塗る">全部</button>'
@@ -3781,11 +3821,25 @@ function renderShiftMonthTable(month){
     return t;
   }
   let totals;
-  if(hasNight){ totals = totRow('日勤 計', dayTot, 'tot-day') + totRow('夜勤 計', nightTot, 'tot-night'); }
+  if(hasNight){ totals = totRow('日勤 計', dayTot, 'tot-day') + totRow('🌙 夜勤 計', nightTot, 'tot-night'); }
   else { totals = totRow('日計', dayTot, 'tot-day'); }
 
+  // 夜勤の区切り設定（管理者＝編集可のときだけ表示）
+  let nightCtrl = '';
+  if(!READONLY){
+    let opts = '<option value="auto"'+(nmode===undefined?' selected':'')+'>自動（空行で区切り）</option>'
+             + '<option value="none"'+(nmode==='none'?' selected':'')+'>区切り無し（全員日勤）</option>';
+    rows.forEach(function(r,k){
+      const nm=String(r.name||'').trim(); if(!nm) return;
+      const id=k+1;
+      opts += '<option value="'+id+'"'+(explicitIdx===id?' selected':'')+'>'+esc(nm)+' から夜勤</option>';
+    });
+    nightCtrl = '<span class="night-ctrl no-print"><label>🌙 夜勤開始：</label>'
+      + '<select onchange="setShiftNight('+month+',this.value)">'+opts+'</select></span>';
+  }
+
   return '<div class="shift-month" id="shift-month-'+month+'" data-month="'+month+'">'
-    + '<h3 class="shift-month-title">令和'+SHIFT_NENDO+'年度 '+month+'月</h3>'
+    + '<div class="shift-month-head"><h3 class="shift-month-title">令和'+SHIFT_NENDO+'年度 '+month+'月</h3>'+nightCtrl+'</div>'
     + '<div class="tbl-wrap"><table class="shift-tbl"><thead>'+head+'</thead><tbody>'+body+totals+'</tbody></table></div>'
     + '</div>';
 }
@@ -4001,6 +4055,24 @@ function saveShiftName(month, idx, name){
   if(!rec){ rec = {row:null, ym:ym, idx:idx, name:'', days:new Array(31).fill('')}; SHIFTS.push(rec); }
   rec.name = name;
   markShiftDirty(month, idx);
+}
+// 夜勤の区切りを設定（この月のみ）。val='auto'/'none'/行番号。設定行(idx=90)に即保存＝全員共有。
+function setShiftNight(month, val){
+  if(READONLY){ toast('閲覧モードのため変更できません'); return; }
+  const ym = shiftYm(SHIFT_NENDO, month);
+  let name = '';
+  if(val==='auto'){ delete SHIFT_NIGHT[ym]; name=''; }
+  else if(val==='none'){ SHIFT_NIGHT[ym]='none'; name='N0'; }
+  else { const n=Number(val)||0; if(n>=1){ SHIFT_NIGHT[ym]=n; name='N'+n; } else { delete SHIFT_NIGHT[ym]; name=''; } }
+  let rec = shiftRowFor(ym, SHIFT_NIGHT_IDX);
+  if(!rec){ rec = {row:null, ym:ym, idx:SHIFT_NIGHT_IDX, name:name, days:new Array(31).fill('')}; SHIFTS.push(rec); }
+  rec.name = name;
+  renderShift();
+  (async function(){
+    const res = await callApi({action:'saveShift', shift:{ym:ym, idx:SHIFT_NIGHT_IDX, name:name}});
+    if(res && res.ok){ if(!offline && res.row!=null) rec.row = res.row; toast(offline ? '⚠️オフラインのため保存できません（再読込時に戻ります）' : '夜勤の区切りを保存しました'); }
+    else { toast('夜勤区切りの保存に失敗しました'+(res && res.error?'：'+res.error:'')); }
+  })();
 }
 
 function renderHeader(){
