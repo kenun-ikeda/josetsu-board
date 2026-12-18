@@ -2891,28 +2891,54 @@ async function saveEvent(){
   if(!title){ toast('内容（タイトル）を入力してください'); return; }
   if(!start){ toast('開始日を入力してください'); return; }
   if(end && end<start) end = '';   // 終了が開始より前なら無視（単日扱い）
+  let op;
   if(editingEventId){
     const e = CAL_EVENTS.find(function(x){ return x.id===editingEventId; });
-    if(e){ e.title=title; e.start=start; e.end=end; e.time=time; e.color=editingEventColor; }
+    if(e){ e.title=title; e.start=start; e.end=end; e.time=time; e.color=editingEventColor; op={upsert:[calPlain(e)]}; }
+    else{ const n={ id:editingEventId, title:title, start:start, end:end, time:time, color:editingEventColor }; CAL_EVENTS.push(n); op={upsert:[calPlain(n)]}; }
   }else{
-    CAL_EVENTS.push({ id:'E'+Date.now()+Math.floor(Math.random()*1000), title:title, start:start, end:end, time:time, color:editingEventColor });
+    const n={ id:'E'+Date.now()+Math.floor(Math.random()*1000), title:title, start:start, end:end, time:time, color:editingEventColor };
+    CAL_EVENTS.push(n); op={upsert:[calPlain(n)]};
   }
   closeEventModal();
   renderCalendar(); renderHome();
-  await saveCal();
+  await saveCal(op);
 }
 async function deleteEvent(){
   if(READONLY) return;
   if(!editingEventId) return;
   if(!confirm('この予定を削除しますか？')) return;
-  CAL_EVENTS = CAL_EVENTS.filter(function(e){ return e.id!==editingEventId; });
+  const delId = editingEventId;
+  CAL_EVENTS = CAL_EVENTS.filter(function(e){ return e.id!==delId; });
   closeEventModal();
   renderCalendar(); renderHome();
-  await saveCal();
+  await saveCal({del:[delId]});
 }
 // 予定を全員共有で保存（提出物保存 saveSub を流用＝GAS変更不要。__CAL__の1行に全予定をまとめて保存）
-async function saveCal(){
-  const events = CAL_EVENTS.map(function(e){ return {id:e.id, title:e.title||'', start:e.start||'', end:e.end||'', time:e.time||'', color:e.color||CAL_COLORS[0].c}; });
+function calPlain(e){ return {id:e.id, title:e.title||'', start:e.start||'', end:e.end||'', time:e.time||'', color:e.color||CAL_COLORS[0].c}; }
+function calSig(list){ return (list||[]).map(calPlain).sort(function(a,b){ return a.id<b.id?-1:a.id>b.id?1:0; }).map(function(e){ return JSON.stringify(e); }).join('\n'); }
+// 予定の保存（2026-12-18 改）：自分が足した・直した・消した1件だけをGASに送り、
+// GASがシートの最新の予定に当てはめる。ほかの人が先に入れた予定は消えない。
+// 新しいGAS（saveCalOps）が無い時だけ、従来どおり全件を1行に保存する。
+async function saveCal(op){
+  if(op && !DEMO){
+    const mine = calSig(CAL_EVENTS);
+    const r = await callApi({action:'saveCalOps', upsert:op.upsert||[], del:op.del||[]});
+    if(r && r.ok && Array.isArray(r.events)){
+      if(r.row!=null) CAL_ROW = r.row;
+      CAL_EVENTS = r.events.map(calPlain);
+      renderCalendar(); renderHome();
+      toast(calSig(CAL_EVENTS)!==mine ? '予定を保存しました（ほかの人が入れた予定も反映しました）' : '予定を保存しました');
+      return;
+    }
+    if(!(r && r.error && /unknown action/.test(r.error))){
+      if(offline){ toast('通信できないため保存できませんでした。もう一度お試しください'); }
+      else toast('予定の保存に失敗しました' + (r && r.error ? '：'+r.error : ''));
+      return;
+    }
+    // 古いGAS：下の従来方式で保存
+  }
+  const events = CAL_EVENTS.map(calPlain);
   const sub = {year:'__CAL__', company:'予定カレンダー', doc:'events', status:'', date:'', link:'', note:JSON.stringify({events:events})};
   if(CAL_ROW!=null) sub.row = CAL_ROW;
   const res = await callApi({action:'saveSub', sub:sub});
