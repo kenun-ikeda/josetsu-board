@@ -828,6 +828,14 @@
 
     <!-- HOME -->
     <section class="tab active" id="tab-home">
+      <div class="card">
+        <h2>今日の予定</h2>
+        <div id="home-today"></div>
+      </div>
+      <div class="card">
+        <h2>今週の予定 <span id="home-week-range" class="hint" style="font-weight:normal;margin-left:6px"></span></h2>
+        <div id="home-week"></div>
+      </div>
       <div class="card" id="notice-card">
         <div class="row" style="align-items:center;margin-bottom:8px">
           <h2 style="margin:0">お知らせ・注意事項（みんなで共有）</h2>
@@ -843,14 +851,6 @@
         </div>
         <p class="hint" style="margin-top:6px">投稿するとそれぞれ別の項目として一覧に残ります（他の人の投稿を上書きしません）。不要になった項目は「削除」で消せます。</p>
         <div id="notice-list" class="notice-list"></div>
-      </div>
-      <div class="card">
-        <h2>今日の予定</h2>
-        <div id="home-today"></div>
-      </div>
-      <div class="card">
-        <h2>今週の予定</h2>
-        <div id="home-week"></div>
       </div>
       <div class="card">
         <div class="cal-head">
@@ -2727,14 +2727,18 @@ function renderHome(){
     });
     todayEl.innerHTML = eventRowsHtml(list);
   }
-  // 今週（今日から7日間）の予定
+  // 今週（月曜〜日曜）の予定
+  const mon = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() - ((t0.getDay()+6)%7));
+  const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate()+6);
+  const rangeEl = document.getElementById('home-week-range');
+  if(rangeEl) rangeEl.textContent = '（'+lbl(mon)+'〜'+lbl(sun)+'）';
   if(weekEl){
     const rows = [];
     CAL_EVENTS.forEach(function(e){
       if(!e.start) return;
       let hit = false;
       for(let off=0; off<7; off++){
-        const d = new Date(t0.getTime() + off*86400000);
+        const d = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate()+off);
         if(evCovers(e, isoLocal(d))){ hit = true; break; }
       }
       if(hit){
