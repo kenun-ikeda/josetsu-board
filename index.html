@@ -2111,6 +2111,12 @@ function normalizeRoute(o){
 function defaultRoute(){ return normalizeRoute(DEFAULT_ROUTE); }
 function routeData(key){ if(!ROUTE_SAVED) ROUTE_SAVED=defaultRoute(); if(!ROUTE_SAVED.maps[key]) ROUTE_SAVED.maps[key]={pdfId:'',combos:[],detail:[]}; return ROUTE_SAVED.maps[key]; }
 let MREG_ROW = null;               // __MREG__レコードの行番号
+// 2026-12-22 シート分け：GASが専用シートの中身（res.mreg / res.check）を返した時は、1件ずつ保存する新方式
+let MREG_SPLIT = false;            // true＝機械調書は「機械調書」シートに1台1行で保存
+let MREG_DIRTY = {};               // 保存待ちの機械 {id:true}
+let MREG_DELETED = {};             // 保存待ちの削除 {id:true}
+let CHECK_SPLIT = false;           // true＝新雪出動連絡は「新雪出動連絡」シートに保存
+let CHECK_SEQ = 0, MREG_SEQ = 0;   // 送った順番（古い返事で表示を戻さないため）
 let MREG_COMPANY = '*';            // 機械調書タブで表示中の会社（'*'=すべて）
 let MREG_SORT = {field:'', dir:1}; // 機械調書の並び替え（field空=既定順）
 // GPS端末番号の候補（札幌市貸与0523〜0560＝38台／厚別区北地区01〜09＝9台　計47台）
@@ -2571,6 +2577,13 @@ async function loadData(){
       });
       // 未保存（__MREG__行が無い）なら埋め込みの既定データで初期表示
       if(MREG.length===0 && MREG_ROW==null){ MREG = defaultMreg(); }
+      // 専用シートに移行済みなら、そちらの中身を使う（保存待ちの変更があれば上書きしない）
+      MREG_SPLIT = Array.isArray(res.mreg);
+      if(MREG_SPLIT){
+        if(!Object.keys(MREG_DIRTY).length && !Object.keys(MREG_DELETED).length) MREG = normalizeMreg(res.mreg);
+      }
+      CHECK_SPLIT = !!(res.check && typeof res.check==='object');
+      if(CHECK_SPLIT){ CHECK_SAVED = res.check; }
       // 路線図（厚別北マルチ）レコード（年度='__ROUTE__'）を分離
       ROUTE_ROW = null; ROUTE_SAVED = null;
       rawSubs.forEach(function(s){
@@ -4367,6 +4380,7 @@ function mregSet(id, field, val){
   if(READONLY) return;
   const m = mregFind(id); if(!m) return;
   m[field] = val;
+  MREG_DIRTY[id] = true;
   mregSaveDebounced();
 }
 function mregExpireChange(id, val){
@@ -4381,6 +4395,7 @@ function mregAddRow(){
   const comp = (MREG_COMPANY && MREG_COMPANY!=='*') ? MREG_COMPANY : (companyList()[0] || '');
   const row = normalizeMreg([{cat:'', name:'', regno:'', expire:'', company:comp}])[0];
   MREG.push(row);
+  MREG_DIRTY[row.id] = true;
   renderMreg();
   mregSave(true);
   // 追加した行の最初の入力欄へフォーカス
@@ -4393,6 +4408,7 @@ function mregGps(id, checked){
   if(READONLY) return;
   const m = mregFind(id); if(!m) return;
   m.gps = !!checked;
+  MREG_DIRTY[id] = true;
   renderMregBody();   // 端末番号のピンク表示・合計を更新
   renderMreg();
   mregSaveDebounced();
@@ -4401,6 +4417,7 @@ function mregTerm(id, val, el){
   if(READONLY) return;
   const m = mregFind(id); if(!m) return;
   m.termno = val;
+  MREG_DIRTY[id] = true;
   if(el){ const miss = (m.gps && !String(val||'').trim()); el.classList.toggle('mreg-term-missing', miss); }
   mregSaveDebounced();
 }
@@ -4413,12 +4430,36 @@ function mregDeleteSelected(){
   if(!ids.length){ toast('削除する行の左端にチェックを入れてください'); return; }
   if(!confirm('チェックした '+ids.length+' 件を削除します。よろしいですか？')) return;
   MREG = MREG.filter(function(m){ return ids.indexOf(m.id)<0; });
+  ids.forEach(function(id){ MREG_DELETED[id] = true; delete MREG_DIRTY[id]; });
   renderMreg();
   renderSummary();
   mregSave(true);
 }
+// 新方式：直した・足した・消した機械だけをGASに送る（ほかの人が直した機械は上書きしない）
+async function mregSaveSplit(showToast){
+  const upIds = Object.keys(MREG_DIRTY), delIds = Object.keys(MREG_DELETED);
+  if(!upIds.length && !delIds.length){ if(showToast) toast('機械調書を保存しました'); return; }
+  MREG_DIRTY = {}; MREG_DELETED = {};
+  const upsert = upIds.map(function(id){ return mregFind(id); }).filter(Boolean)
+    .map(function(m){ return {id:m.id, cat:m.cat, name:m.name, regno:m.regno, expire:m.expire, company:m.company, gps:!!m.gps, termno:m.termno}; });
+  const my = ++MREG_SEQ;
+  const res = await callApi({action:'saveMregOps', upsert:upsert, del:delIds});
+  if(res && res.ok && Array.isArray(res.machines)){
+    if(my===MREG_SEQ && !Object.keys(MREG_DIRTY).length && !Object.keys(MREG_DELETED).length){
+      MREG = normalizeMreg(res.machines);
+      renderMreg(); renderSummary();
+    }
+    if(showToast) toast('機械調書を保存しました');
+  }else{
+    // 送れなかった分は保存待ちに戻す
+    upIds.forEach(function(id){ MREG_DIRTY[id] = true; });
+    delIds.forEach(function(id){ MREG_DELETED[id] = true; });
+    toast('機械調書の保存に失敗しました' + (res && res.error ? '：'+res.error : '') + '（もう一度保存してください）');
+  }
+}
 async function mregSave(showToast){
   if(READONLY) return;
+  if(MREG_SPLIT) return mregSaveSplit(showToast);
   const sub = {year:'__MREG__', company:'機械調書', doc:'machines', status:'', date:'', link:'', note:JSON.stringify({machines:MREG})};
   if(MREG_ROW!=null) sub.row = MREG_ROW;
   const res = await callApi({action:'saveSub', sub:sub});
@@ -4427,6 +4468,7 @@ async function mregSave(showToast){
     if(showToast) toast(offline ? '保存しました（オフライン：この端末のみ・共有されていません）' : '機械調書を保存しました');
   }else{
     toast('機械調書の保存に失敗しました' + (res && res.error ? '：'+res.error : ''));
+    if(res && res.reload) setTimeout(function(){ if(confirm('保存先が新しくなりました。画面を再読み込みしますか？（再読み込み後に、もう一度入力してください）')) location.reload(); }, 300);
   }
 }
 
@@ -6017,7 +6059,7 @@ function cycleCheck(id){
   const next=CHECK_ST[(idx+1)%CHECK_ST.length].k;
   if(next==='') delete day.checks[id]; else day.checks[id]=next;
   renderCheckTable(); renderCheckProgress();
-  saveCheck(false);
+  saveCheck(false, {checks:[{date:CHECK_DATE, id:id, status:next}]});
 }
 function toggleCheckEdit(){
   if(READONLY){ toast('閲覧モードのため編集できません'); return; }
@@ -6032,14 +6074,38 @@ function checkSet(i,k,v){ const r=activeRoster(); if(!r[i]) return; r[i][k]=v; }
 function newCheckId(){ return 'r'+Date.now()+Math.floor(Math.random()*1000); }
 function checkAddRow(){ const r=activeRoster(); r.push({id:newCheckId(), gs:false, sec:CHECK_SEC_MACHINE, label:'', role:'', name:'', sub:'', mob:'', tel:'', note:''}); renderCheckTable(); }
 function checkDelRow(i){ const a=activeRoster(); if(!confirm('この行を削除しますか？')) return; a.splice(i,1); renderCheckTable(); }
-async function saveCheck(showToast){
+// 新方式：変わったところだけをGASに送る
+//  ・状態ボタン＝その日のその人の状態だけ
+//  ・共通の名簿の編集＝共通の名簿だけ
+//  ・出動日を開いた／その日だけ名簿を変えた＝その日だけ
+async function saveCheckSplit(showToast, op){
+  if(!op){
+    if(CHECK_FS_EDIT) op = {roster: CHECK_SAVED.roster};
+    else if(CHECK_DATE){ const day=checkDay(CHECK_DATE); op = {days:[{date:CHECK_DATE, roster: (Array.isArray(day.roster) && day.roster.length) ? day.roster : null}]}; }
+    else op = {roster: CHECK_SAVED.roster};
+  }
+  const my = ++CHECK_SEQ;
+  const res = await callApi({action:'saveCheckOps', op:op});
+  if(res && res.ok && res.check){
+    // 名簿の編集中でなく、これが最後に送った分なら、ほかの人の連絡状態も反映して表示し直す
+    if(!CHECK_EDIT && my===CHECK_SEQ){ CHECK_SAVED = res.check; ensureCheckSaved(); if(CHECK_FULLSCREEN){ renderCheckTable(); renderCheckProgress(); } else renderCheck(); }
+    if(showToast) toast('保存しました');
+  }else{
+    toast('保存に失敗しました'+(res&&res.error?'：'+res.error:'')+'（もう一度操作してください）');
+  }
+}
+async function saveCheck(showToast, op){
   if(READONLY) return;
   ensureCheckSaved();
+  if(CHECK_SPLIT) return saveCheckSplit(showToast, op);
   const sub={year:'__CHECK__', company:'連絡チェック', doc:'data', status:'', date:'', link:'', note:JSON.stringify(CHECK_SAVED)};
   if(CHECK_ROW!=null) sub.row=CHECK_ROW;
   const res=await callApi({action:'saveSub', sub:sub});
   if(res && res.ok){ if(!offline && res.row!=null) CHECK_ROW=res.row; if(showToast) toast(offline?'保存しました（オフライン：この端末のみ・共有されていません）':'保存しました'); }
-  else if(showToast) toast('保存に失敗しました'+(res&&res.error?'：'+res.error:''));
+  else{
+    if(showToast || (res && res.reload)) toast('保存に失敗しました'+(res&&res.error?'：'+res.error:''));
+    if(res && res.reload) setTimeout(function(){ if(confirm('保存先が新しくなりました。画面を再読み込みしますか？（再読み込み後に、もう一度入力してください）')) location.reload(); }, 300);
+  }
 }
 function printCheck(){
   document.body.classList.add('print-check');
