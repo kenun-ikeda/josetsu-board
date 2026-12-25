@@ -2623,6 +2623,7 @@ async function loadData(){
     if(Array.isArray(res.subStatus) && res.subStatus.length) SUB_STATUS = res.subStatus;
     EVENTS = (res.events && typeof res.events==='object') ? res.events : {today:[], week:[]};
     NOTICES = Array.isArray(res.notices) ? res.notices : [];
+    authAfterList(res);
     MAPPOINTS = Array.isArray(res.mapPoints) ? res.mapPoints : [];
     SHIFTS = Array.isArray(res.shifts) ? res.shifts : [];
     // 勤務予定表の初期選択（年度＝config.yearから解析、月＝今日が対象月ならその月、外なら11月）
@@ -4215,8 +4216,11 @@ async function postNotice(){
         const f = NOTICE_PENDING[i];
         toast('PDFを送信中…（'+(i+1)+'/'+NOTICE_PENDING.length+'）'+f.name);
         const b64 = await fileToB64(f);
-        const r = await noticeFileApi({action:'uploadNoticeFile', name:f.name, dataB64:b64});
-        if(noticeLoginExpired(r)) return;
+        let r = await noticeFileApi({action:'uploadNoticeFile', name:f.name, dataB64:b64});
+        if(r && r.error==='login'){
+          if(!(await reloginPrompt('ログインの有効期限が切れています。IDとパスワードを入れ直すと、そのまま投稿を続けます'))) throw new Error('ログインしていないため送れませんでした（入力した内容はそのまま残っています）');
+          r = await noticeFileApi({action:'uploadNoticeFile', name:f.name, dataB64:b64});
+        }
         if(!r || !r.ok){ throw new Error((r && (r.message||r.error)) || '送信できませんでした'); }
         uploaded.push({id:r.id, name:r.name, size:r.size});
       }
@@ -4256,7 +4260,7 @@ function noticeFilesHtml(files){
 }
 function noticeFileReady(){
   if(DEMO){ toast('デモ画面ではPDFを添付・表示できません'); return false; }
-  if(!AUTH_TOKEN){ alert('添付ファイルは、アカウント（IDとパスワード）でログインした人だけが使えます。\nいったんログアウトして、IDとパスワードでログインし直してください。'); return false; }
+  if(!AUTH_TOKEN){ reloginPrompt('添付ファイルは、IDとパスワードでログインした人だけが使えます。IDとパスワードを入れてください（画面はこのまま使えます）'); return false; }
   return true;
 }
 function noticeAddFiles(list){
@@ -4293,11 +4297,63 @@ async function noticeFileApi(payload){
     return await res.json();
   }finally{ clearTimeout(timer); }
 }
-// ログインの有効期限切れ（GASが error:'login' を返した）ときは、ログインし直しを案内する
-function noticeLoginExpired(r){
-  if(!r || r.error!=='login') return false;
-  if(confirm('ログインの有効期限が切れています（ログインは12時間有効です）。\n添付ファイルを使うには、ログインし直してください。\n\n今すぐログイン画面に移りますか？（入力中の内容は消えます）')) logout();
-  return true;
+/*──── ログインの自動延長と、その場での入れ直し（2026-12-25）────
+  ・ボードを開くたび（一覧の読み込み時）と、開いたままなら3時間ごとに、GASから新しい期限のログインを受け取って保存する。
+  ・期限が切れていたら、ログアウトせずに小さな画面でIDとパスワードを入れ直すだけで続けられる。 */
+let RELOGIN_PROMISE = null, RELOGIN_ASKED = false;
+function authSaveToken(tok){ if(!tok || !AUTH_TOKEN) return; AUTH_TOKEN = tok; saveAuthMode(); }
+function authAfterList(res){
+  if(!res || DEMO) return;
+  if(res.auth) authSaveToken(res.auth);
+  // IDとパスワードで入っていたのに期限切れ → 起動時に一度だけ、その場で入れ直しを出す
+  if(AUTH_TOKEN && res.authOk===false && !RELOGIN_ASKED){ RELOGIN_ASKED = true; setTimeout(function(){ reloginPrompt('ログインの有効期限が切れています。IDとパスワードを入れ直してください（画面はこのまま使えます）'); }, 300); }
+}
+setInterval(async function(){
+  if(DEMO || !AUTH_TOKEN) return;
+  try{ const r = await gasFetch({action:'renew'}); if(r && r.ok && r.auth) authSaveToken(r.auth); }catch(_){}
+}, 3*60*60*1000);
+function tokenUserId(tok){
+  try{ const p = String(tok||'').split('.')[0].replace(/-/g,'+').replace(/_/g,'/'); const t = decodeURIComponent(escape(atob(p + '==='.slice((p.length+3)%4)))); return t.split('|')[0]||''; }catch(_){ return ''; }
+}
+// その場でIDとパスワードを入れ直す小さな画面。成功で true、やめたら false。
+function reloginPrompt(msg){
+  if(RELOGIN_PROMISE) return RELOGIN_PROMISE;
+  RELOGIN_PROMISE = new Promise(function(resolve){
+    const bg = document.createElement('div');
+    bg.style.cssText = 'position:fixed;inset:0;background:rgba(15,30,50,.45);z-index:100000;display:flex;align-items:center;justify-content:center;padding:16px';
+    bg.innerHTML = '<div style="background:#fff;border-radius:14px;max-width:380px;width:100%;padding:20px 22px;box-shadow:0 10px 40px rgba(0,0,0,.25);font-family:inherit">'
+      + '<div style="font-weight:800;font-size:16px;margin-bottom:8px">🔒 ログインの確認</div>'
+      + '<div style="font-size:13px;color:#4a5868;line-height:1.7;margin-bottom:12px">'+esc(msg||'IDとパスワードを入れ直してください')+'</div>'
+      + '<input id="rl-id" placeholder="ID" autocomplete="username" style="width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #c9d3df;border-radius:8px;margin-bottom:8px;font-size:15px">'
+      + '<input id="rl-pw" type="password" placeholder="パスワード" autocomplete="current-password" style="width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #c9d3df;border-radius:8px;font-size:15px">'
+      + '<div id="rl-err" style="color:#c0392b;font-size:13px;min-height:18px;margin-top:6px"></div>'
+      + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">'
+      +   '<button type="button" id="rl-cancel" class="btn sec">あとで</button>'
+      +   '<button type="button" id="rl-ok" class="btn">ログイン</button></div></div>';
+    document.body.appendChild(bg);
+    const idEl = bg.querySelector('#rl-id'), pwEl = bg.querySelector('#rl-pw'), errEl = bg.querySelector('#rl-err'), okBtn = bg.querySelector('#rl-ok');
+    idEl.value = tokenUserId(AUTH_TOKEN);
+    (idEl.value ? pwEl : idEl).focus();
+    function done(v){ bg.remove(); RELOGIN_PROMISE = null; resolve(v); }
+    async function submit(){
+      const id = (idEl.value||'').trim(), pw = pwEl.value||'';
+      if(!id || !pw){ errEl.textContent = 'IDとパスワードを入力してください'; return; }
+      okBtn.disabled = true; errEl.textContent = '確認中…';
+      let r = null;
+      try{ r = await gasFetch({action:'login', id:id, pw:pw}); }catch(_){ r = null; }
+      okBtn.disabled = false;
+      if(r && r.ok && r.auth){
+        AUTH_TOKEN = r.auth; if(r.role) ROLE = r.role; MY_LABEL = r.label || ROLE_LABELS[ROLE] || MY_LABEL;
+        saveAuthMode(); toast('ログインしました'); done(true);
+      }else if(r && r.error==='auth'){ errEl.textContent = 'ID またはパスワードが違います'; pwEl.value=''; pwEl.focus(); }
+      else errEl.textContent = '通信できませんでした。もう一度押してください';
+    }
+    okBtn.onclick = submit;
+    pwEl.addEventListener('keydown', function(e){ if(e.key==='Enter') submit(); });
+    idEl.addEventListener('keydown', function(e){ if(e.key==='Enter') pwEl.focus(); });
+    bg.querySelector('#rl-cancel').onclick = function(){ done(false); };
+  });
+  return RELOGIN_PROMISE;
 }
 // 新しいタブの中に表示を書く（失敗してもタブは閉じず、理由をそのタブに出す）
 function noticeTabWrite(w, title, html){
@@ -4319,18 +4375,17 @@ async function openNoticeFile(id, name){
   let w = null;
   try{ w = window.open('', '_blank'); }catch(_){}
   if(!noticeTabWrite(w, title, '<div class="msg">PDFを読み込んでいます…<br><small>（大きいファイルは少し時間がかかります）</small></div>')) toast('PDFを読み込んでいます…');
-  let r = null;
-  try{
-    r = await noticeFileApi({action:'getNoticeFile', id:id});
-  }catch(e){
-    r = {ok:false, error:'通信できませんでした（'+(e && e.message ? e.message : e)+'）'};
+  async function fetchIt(){
+    try{ return await noticeFileApi({action:'getNoticeFile', id:id}); }
+    catch(e){ return {ok:false, error:'通信できませんでした（'+(e && e.message ? e.message : e)+'）'}; }
   }
+  let r = await fetchIt();
   if(r && r.error==='login'){
-    const msg = '<div class="msg"><h1>ログインの有効期限が切れています</h1>添付のPDFは、ボードにログインしている人だけが開けます（ログインは12時間有効です）。<br>'
-      + 'このタブを閉じて、ボードの画面右上の「ログアウト」を押し、IDとパスワードでログインし直してから、もう一度PDFを押してください。</div>';
-    if(!noticeTabWrite(w, title, msg)) noticeLoginExpired(r);
-    else toast('ログインの有効期限が切れています。ログインし直してください');
-    return;
+    noticeTabWrite(w, title, '<div class="msg"><h1>ログインの確認が必要です</h1>このタブはそのままにして、<b>ボードの画面</b>に戻り、IDとパスワードを入れてください。<br>入れると、このタブにPDFが表示されます（ログアウトは不要です）。</div>');
+    const ok = await reloginPrompt('ログインの有効期限が切れています。IDとパスワードを入れ直すと、PDFを開きます（ログアウトは不要です）');
+    if(!ok){ noticeTabWrite(w, title, '<div class="msg"><h1>PDFを開けませんでした</h1>ログインが確認できなかったため開けませんでした。ボードの画面でもう一度PDFを押してください。</div>'); return; }
+    noticeTabWrite(w, title, '<div class="msg">PDFを読み込んでいます…</div>');
+    r = await fetchIt();
   }
   if(!r || !r.ok){
     const em = (r && (r.message||r.error)) || '開けませんでした';
