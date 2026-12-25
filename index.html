@@ -73,6 +73,15 @@
   .notice-item .ni-body{font-size:14px;color:#1a2430;word-break:break-word}
   .notice-item .ni-del{border:1px solid #e6b4b0;background:#fff;color:var(--bad);border-radius:6px;padding:3px 10px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
   .notice-item .ni-del:hover{background:#fbeceb}
+  .notice-item .ni-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .ni-file{display:inline-flex;align-items:center;gap:6px;border:1px solid #9fb8dc;background:#fff;color:var(--accent);border-radius:8px;padding:5px 10px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;max-width:100%}
+  .ni-file:hover{background:#eef4fc}
+  .ni-file .nf-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
+  .ni-file .nf-size{font-weight:400;color:var(--muted);font-size:11px}
+  .ni-file .nf-x{border:none;background:none;color:var(--bad);font-size:15px;cursor:pointer;padding:0 0 0 4px;line-height:1}
+  .notice-compose.drag{outline:2px dashed var(--accent);outline-offset:2px;background:#eef4fc}
+  #notice-pending{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  #notice-pending:empty{display:none}
 
   /* ---------- tabs ---------- */
   nav{display:flex;gap:2px;margin-bottom:16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
@@ -845,11 +854,14 @@
         <div class="notice-compose">
           <input id="notice-name" class="notice-name-in" placeholder="お名前・会社名（任意）" maxlength="40">
           <textarea id="notice-board" placeholder="注意事項などを書いて「投稿」を押すと、一覧に追加され、みんなで共有できます。"></textarea>
-          <div class="row" style="justify-content:flex-end;margin-top:8px">
-            <button class="btn" onclick="postNotice()">投稿</button>
+          <div id="notice-pending"></div>
+          <div class="row" style="justify-content:flex-end;margin-top:8px;gap:8px">
+            <input type="file" id="notice-file" accept="application/pdf,.pdf" multiple style="display:none" onchange="noticeAddFiles(this.files);this.value=''">
+            <button type="button" class="btn sec" onclick="document.getElementById('notice-file').click()">📎 PDFを添付</button>
+            <button class="btn" id="notice-post-btn" onclick="postNotice()">投稿</button>
           </div>
         </div>
-        <p class="hint" style="margin-top:6px">投稿するとそれぞれ別の項目として一覧に残ります（他の人の投稿を上書きしません）。不要になった項目は「削除」で消せます。</p>
+        <p class="hint" style="margin-top:6px">投稿するとそれぞれ別の項目として一覧に残ります（他の人の投稿を上書きしません）。不要になった項目は「削除」で消せます。PDFは1件10MBまで・1投稿5件まで添付できます（ここにドラッグしても添付できます）。添付したPDFは公開リンクを作らずに保管し、このボードにアカウントでログインした人だけが開けます。</p>
         <div id="notice-list" class="notice-list"></div>
       </div>
       <div class="card">
@@ -4170,8 +4182,12 @@ function renderNotices(){
       +   '<button type="button" class="ni-del" data-row="'+esc(String(n.row))+'">削除</button>'
       + '</div>'
       + '<div class="ni-body">'+bodyHtml+'</div>'
+      + noticeFilesHtml(n.files)
       + '</div>';
   }).join('');
+  Array.prototype.forEach.call(listEl.querySelectorAll('.ni-file[data-fid]'), function(b){
+    b.onclick = function(){ openNoticeFile(b.getAttribute('data-fid'), b.getAttribute('data-fname')); };
+  });
   Array.prototype.forEach.call(listEl.querySelectorAll('.ni-del'), function(b){
     b.onclick = function(){ deleteNotice(b.getAttribute('data-row')); };
   });
@@ -4180,28 +4196,141 @@ function renderNotices(){
 }
 
 // 新規投稿：1件を行として追加。他の人の投稿はそのまま残る（上書きしない）。
+// 添付PDFがあれば、先に1件ずつGASへ送ってから投稿する（途中で失敗したら送った分は消す）。
 async function postNotice(){
   const board = document.getElementById('notice-board');
   const nameEl = document.getElementById('notice-name');
+  const btn = document.getElementById('notice-post-btn');
   if(!board) return;
   const body = (board.value||'').trim();
   const name = nameEl ? (nameEl.value||'').trim() : '';
-  if(!body){ toast('内容を入力してください'); return; }
-  const res = await callApi({action:'saveNotice', notice:{name:name, body:body}});
-  if(res && res.ok){
-    NOTICES.unshift({row:res.row, ts:res.ts, name:name, body:body});
-    board.value = '';               // 投稿欄はクリア（名前欄は次回のため残す）
-    renderNotices();
-    toast(offline ? '投稿しました（オフライン：この端末のみ・共有されていません）' : '投稿しました');
-  }else{
-    toast('投稿に失敗しました' + (res && res.error ? '：'+res.error : ''));
+  if(!body && !NOTICE_PENDING.length){ toast('内容を入力してください'); return; }
+  if(NOTICE_BUSY) return;
+  const uploaded = [];
+  NOTICE_BUSY = true; if(btn){ btn.disabled = true; btn.textContent = '送信中…'; }
+  try{
+    if(NOTICE_PENDING.length){
+      if(!noticeFileReady()) return;
+      for(let i=0;i<NOTICE_PENDING.length;i++){
+        const f = NOTICE_PENDING[i];
+        toast('PDFを送信中…（'+(i+1)+'/'+NOTICE_PENDING.length+'）'+f.name);
+        const b64 = await fileToB64(f);
+        const r = await noticeFileApi({action:'uploadNoticeFile', name:f.name, dataB64:b64});
+        if(!r || !r.ok){ throw new Error((r && (r.message||r.error)) || '送信できませんでした'); }
+        uploaded.push({id:r.id, name:r.name, size:r.size});
+      }
+    }
+    const res = await callApi({action:'saveNotice', notice:{name:name, body:body, files:uploaded}});
+    if(res && res.ok){
+      NOTICES.unshift({row:res.row, ts:res.ts, name:name, body:body, files:(res.files||uploaded)});
+      board.value = '';               // 投稿欄はクリア（名前欄は次回のため残す）
+      NOTICE_PENDING = []; renderNoticePending();
+      renderNotices();
+      toast(offline ? '投稿しました（オフライン：この端末のみ・共有されていません）' : '投稿しました');
+    }else{
+      throw new Error((res && (res.message||res.error)) || '投稿できませんでした');
+    }
+  }catch(e){
+    // 送ったPDFは投稿に付かなかったので消しておく
+    for(const u of uploaded){ try{ await noticeFileApi({action:'delNoticeFile', id:u.id}); }catch(_){} }
+    toast('投稿に失敗しました：'+(e && e.message ? e.message : e));
+  }finally{
+    NOTICE_BUSY = false; if(btn){ btn.disabled = false; btn.textContent = '投稿'; }
   }
 }
+
+/*──── お知らせの添付PDF ────
+  PDFはドライブに非公開で保管。開くときはGAS経由で中身を受け取り、この端末の中だけで表示する。
+  アカウント（ID・パスワード）でログインしているときだけ使える。 */
+let NOTICE_PENDING = [];   // 投稿前の添付（File）
+let NOTICE_BUSY = false;
+const NOTICE_FILE_MAX = 10*1024*1024, NOTICE_FILE_COUNT = 5;
+function fmtFileSize(n){ n=Number(n)||0; if(n>=1048576) return (n/1048576).toFixed(1)+'MB'; if(n>=1024) return Math.round(n/1024)+'KB'; return n+'B'; }
+function noticeFilesHtml(files){
+  if(!files || !files.length) return '';
+  return '<div class="ni-files">'+files.map(function(f){
+    return '<button type="button" class="ni-file" data-fid="'+esc(f.id)+'" data-fname="'+esc(f.name||'')+'" title="開く">📄 <span class="nf-name">'+esc(f.name||'添付.pdf')+'</span>'
+      + (f.size ? '<span class="nf-size">'+fmtFileSize(f.size)+'</span>' : '') + '</button>';
+  }).join('')+'</div>';
+}
+function noticeFileReady(){
+  if(DEMO){ toast('デモ画面ではPDFを添付・表示できません'); return false; }
+  if(!AUTH_TOKEN){ alert('添付ファイルは、アカウント（IDとパスワード）でログインした人だけが使えます。\nいったんログアウトして、IDとパスワードでログインし直してください。'); return false; }
+  return true;
+}
+function noticeAddFiles(list){
+  const arr = Array.prototype.slice.call(list||[]);
+  if(!arr.length) return;
+  if(!noticeFileReady()) return;
+  for(const f of arr){
+    const isPdf = /pdf/i.test(f.type||'') || /\.pdf$/i.test(f.name||'');
+    if(!isPdf){ toast('PDFファイルだけ添付できます：'+f.name); continue; }
+    if(f.size > NOTICE_FILE_MAX){ toast('10MBを超えるため添付できません：'+f.name); continue; }
+    if(NOTICE_PENDING.length >= NOTICE_FILE_COUNT){ toast('添付は1投稿'+NOTICE_FILE_COUNT+'件までです'); break; }
+    NOTICE_PENDING.push(f);
+  }
+  renderNoticePending();
+}
+function renderNoticePending(){
+  const el = document.getElementById('notice-pending');
+  if(!el) return;
+  el.innerHTML = NOTICE_PENDING.map(function(f,i){
+    return '<span class="ni-file">📄 <span class="nf-name">'+esc(f.name)+'</span><span class="nf-size">'+fmtFileSize(f.size)+'</span>'
+      + '<button type="button" class="nf-x" data-i="'+i+'" title="添付をやめる">×</button></span>';
+  }).join('');
+  Array.prototype.forEach.call(el.querySelectorAll('.nf-x'), function(b){
+    b.onclick = function(){ NOTICE_PENDING.splice(Number(b.getAttribute('data-i')),1); renderNoticePending(); };
+  });
+}
+// 添付用の送受信（1回だけ送る・待ち時間を長めに。モックには落とさない）
+async function noticeFileApi(payload){
+  const ctrl = new AbortController();
+  const timer = setTimeout(function(){ ctrl.abort(); }, 180000);
+  try{
+    const res = await fetch(GAS_URL, {method:'POST', body:JSON.stringify(Object.assign({token:API_TOKEN, auth:AUTH_TOKEN}, payload)), signal:ctrl.signal});
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    return await res.json();
+  }finally{ clearTimeout(timer); }
+}
+async function openNoticeFile(id, name){
+  if(!noticeFileReady()) return;
+  // 先に新しいタブを開いておく（待ったあとに開くとブロックされるため）
+  let w = null;
+  try{ w = window.open('', '_blank'); }catch(_){}
+  if(w){ try{ w.document.title = name||'添付'; w.document.body.innerHTML = '<p style="font-family:sans-serif;padding:20px;color:#555">PDFを読み込んでいます…</p>'; }catch(_){} }
+  else toast('PDFを読み込んでいます…');
+  try{
+    const r = await noticeFileApi({action:'getNoticeFile', id:id});
+    if(!r || !r.ok) throw new Error((r && (r.message||r.error)) || '開けませんでした');
+    const bin = atob(r.dataB64); const bytes = new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], {type:'application/pdf'}));
+    if(w && !w.closed){ w.location.href = url; }
+    else { const a=document.createElement('a'); a.href=url; a.download=r.name||name||'添付.pdf'; document.body.appendChild(a); a.click(); a.remove(); }
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 10*60*1000);
+  }catch(e){
+    if(w && !w.closed) w.close();
+    toast('PDFを開けませんでした：'+(e && e.message ? e.message : e));
+  }
+}
+// 投稿欄へのドラッグ＆ドロップで添付
+(function(){
+  function setup(){
+    const box = document.querySelector('.notice-compose');
+    if(!box || box._dnd) return; box._dnd = true;
+    ['dragenter','dragover'].forEach(function(t){ box.addEventListener(t, function(e){ if(e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types||[],'Files')>=0){ e.preventDefault(); box.classList.add('drag'); } }); });
+    ['dragleave','drop'].forEach(function(t){ box.addEventListener(t, function(){ box.classList.remove('drag'); }); });
+    box.addEventListener('drop', function(e){ if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length){ e.preventDefault(); noticeAddFiles(e.dataTransfer.files); } });
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', setup); else setup();
+})();
 
 // 削除：指定の1件を消す（他の投稿には影響しない）。
 async function deleteNotice(row){
   if(row==null || row==='') return;
-  if(!confirm('この投稿を削除します。よろしいですか？')) return;
+  const tgt = (NOTICES||[]).find(function(x){ return String(x.row)===String(row); });
+  const nf = (tgt && tgt.files && tgt.files.length) ? '\n（添付のPDF '+tgt.files.length+'件も削除されます）' : '';
+  if(!confirm('この投稿を削除します。よろしいですか？'+nf)) return;
   const res = await callApi({action:'delNotice', row:row});
   if(res && res.ok){
     NOTICES = (NOTICES||[]).filter(function(x){ return String(x.row)!==String(row); });
