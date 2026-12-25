@@ -1586,14 +1586,14 @@
           <div class="spacer"></div>
           <span class="pill" id="gps-master-total"></span>
         </div>
-        <p class="hint">全車に搭載するGPS端末（札幌市貸与0523〜0560＝38台／厚別区北地区01〜09＝9台　計47台）の管理台帳です。<b>機械調書</b>で「GPS端末」にチェックし端末番号を入れた機械は、この台帳に自動で反映されます（連動）。機械調書に載らない<b>官貸車</b>は下の表で登録してください。1つの端末が2台に付いている場合は <b class="gps-dupwarn">⚠重複</b> として赤く表示します。編集は管理者のみです。</p>
+        <p class="hint">全車に搭載するGPS端末の管理台帳です（最初は札幌市貸与0523〜0560＝38台／厚別区北地区01〜09＝9台。故障や追加で変わったら、管理者が「⚙ 端末の追加・削除・番号変更」で直せます）。<b>機械調書</b>で「GPS端末」にチェックし端末番号を入れた機械は、この台帳に自動で反映されます（連動）。機械調書に載らない<b>官貸車</b>は下の表で登録してください。1つの端末が2台に付いている場合は <b class="gps-dupwarn">⚠重複</b> として赤く表示します。編集は管理者のみです。</p>
         <div class="gps-stats" id="gps-stats"></div>
       </div>
       <div class="card">
-        <h3 style="margin:.1em 0 .5em">端末一覧（全47台）</h3>
+        <div class="row" style="margin:.1em 0 .5em"><h3 style="margin:0" id="gps-master-title">端末一覧（全47台）</h3><div class="spacer"></div><span id="gps-term-bar" style="display:flex;gap:6px"></span></div>
         <div class="tbl-wrap">
           <table class="mreg-tbl gps-tbl">
-            <thead><tr><th>端末番号</th><th>区分</th><th>状態</th><th>装着機械・運転車両</th></tr></thead>
+            <thead id="gps-master-head"><tr><th>端末番号</th><th>区分</th><th>状態</th><th>装着機械・運転車両</th><th>メモ</th></tr></thead>
             <tbody id="gps-master-body"></tbody>
           </table>
         </div>
@@ -2175,7 +2175,11 @@ let CHECK_SEQ = 0, MREG_SEQ = 0;   // 送った順番（古い返事で表示を
 let MREG_COMPANY = '*';            // 機械調書タブで表示中の会社（'*'=すべて）
 let MREG_SORT = {field:'', dir:1}; // 機械調書の並び替え（field空=既定順）
 // GPS端末番号の候補（札幌市貸与0523〜0560＝38台／厚別区北地区01〜09＝9台　計47台）
-const MREG_TERMS = (function(){ var a=[]; for(var i=523;i<=560;i++){ a.push('札幌市貸与'+('000'+i).slice(-4)); } for(var j=1;j<=9;j++){ a.push('厚別区北地区'+('0'+j).slice(-2)); } return a; })();
+// 2026-12-25：故障・追加で増減するため、GPS端末タブで追加・削除・番号変更できる（__GPSTERM__ の terms に保存。未保存なら下の初期値）
+const MREG_TERMS_DEFAULT = (function(){ var a=[]; for(var i=523;i<=560;i++){ a.push('札幌市貸与'+('000'+i).slice(-4)); } for(var j=1;j<=9;j++){ a.push('厚別区北地区'+('0'+j).slice(-2)); } return a; })();
+let MREG_TERMS = MREG_TERMS_DEFAULT.slice();
+let GPS_TERM_MEMO = {};      // 端末番号 → メモ（例：故障で返却予定）
+let GPS_TERMS_SAVED = false; // 台帳を一度でも保存したか
 // GPS端末タブ：官貸車（機械調書に載らない市貸与車）[{id,termno,kind,carno,company}]（__GPSTERM__マーカーで全員共有保存）
 let GPSTERM = [];
 let GPSTERM_ROW = null;             // __GPSTERM__レコードの行番号
@@ -2651,10 +2655,12 @@ async function loadData(){
       if(!ROUTE_SAVED){ ROUTE_SAVED = defaultRoute(); }
       // GPS端末（官貸車）レコード（年度='__GPSTERM__'）を分離
       GPSTERM_ROW = null; GPSTERM = [];
+      if(!GPS_TERM_EDIT){ MREG_TERMS = MREG_TERMS_DEFAULT.slice(); GPS_TERM_MEMO = {}; GPS_TERMS_SAVED = false; }
       rawSubs.forEach(function(s){
         if((s.year||'') === '__GPSTERM__'){
           GPSTERM_ROW = s.row;
-          try{ const o = JSON.parse(s.note||'{}'); if(o && Array.isArray(o.kans)) GPSTERM = normalizeGpsterm(o.kans); }catch(e){}
+          try{ const o = JSON.parse(s.note||'{}'); if(o && Array.isArray(o.kans)) GPSTERM = normalizeGpsterm(o.kans);
+            if(o && Array.isArray(o.terms) && o.terms.length){ MREG_TERMS = []; GPS_TERM_MEMO = {}; o.terms.forEach(function(t){ var no = String((t && t.no!=null) ? t.no : t).trim(); if(no && MREG_TERMS.indexOf(no)<0){ MREG_TERMS.push(no); if(t && t.memo) GPS_TERM_MEMO[no] = String(t.memo); } }); GPS_TERMS_SAVED = true; } }catch(e){}
         }
       });
       // 提出物タブには各マーカーを出さない
@@ -4574,7 +4580,7 @@ function renderMreg(){
   renderMregSubnav();
   // 端末番号の候補リスト
   const dl=document.getElementById('mreg-term-list');
-  if(dl && !dl.childNodes.length) dl.innerHTML = MREG_TERMS.map(function(t){ return '<option value="'+esc(t)+'">'; }).join('');
+  if(dl) dl.innerHTML = MREG_TERMS.map(function(t){ return '<option value="'+esc(t)+'">'; }).join('');
   renderMregBody();
   const exp = MREG.filter(function(m){ return mregStatus(m.expire)==='exp'; }).length;
   const gps = MREG.filter(function(m){ return m.gps; }).length;
@@ -4828,7 +4834,7 @@ function seedDemoGps(){
 }
 function renderGpsterm(){
   var dlt=document.getElementById('gps-term-list');
-  if(dlt && !dlt.childNodes.length) dlt.innerHTML = MREG_TERMS.map(function(t){ return '<option value="'+esc(t)+'">'; }).join('');
+  if(dlt) dlt.innerHTML = MREG_TERMS.map(function(t){ return '<option value="'+esc(t)+'">'; }).join('');
   var dlk=document.getElementById('gps-kind-list');
   if(dlk && !dlk.childNodes.length) dlk.innerHTML = GPSTERM_KINDS.map(function(t){ return '<option value="'+esc(t)+'">'; }).join('');
   var dlc=document.getElementById('gps-comp-list');
@@ -4856,6 +4862,9 @@ function renderGpsStats(){
 }
 function renderGpstermMaster(){
   var tb=document.getElementById('gps-master-body'); if(!tb) return;
+  gpsTermToolbar();
+  if(GPS_TERM_EDIT){ renderGpsTermEdit(); return; }
+  var thead=document.getElementById('gps-master-head'); if(thead) thead.innerHTML='<tr><th>端末番号</th><th>区分</th><th>状態</th><th>装着機械・運転車両</th><th>メモ</th></tr>';
   var used=0, dup=0;
   tb.innerHTML = MREG_TERMS.map(function(t){
     var asg = gpsAssignments(t);
@@ -4875,10 +4884,115 @@ function renderGpstermMaster(){
       + '<td class="gps-kindcol">'+esc(termKind(t))+'</td>'
       + '<td class="gps-statecol">'+(on?'<span class="gps-on">装着</span>':'<span class="gps-off">空き</span>')+(isDup?' <span class="gps-dupwarn">⚠重複</span>':'')+'</td>'
       + '<td class="gps-asgcol">'+cell+'</td>'
+      + '<td class="gps-memo">'+esc(GPS_TERM_MEMO[t]||'')+'</td>'
       + '</tr>';
-  }).join('');
+  }).join('') + gpsOrphanRows();
   var s=document.getElementById('gps-master-total');
   if(s) s.textContent = '全'+MREG_TERMS.length+'端末 ／ 装着 '+used+' ／ 空き '+(MREG_TERMS.length-used)+(dup? ' ／ ⚠重複 '+dup:'');
+  var h=document.getElementById('gps-master-title'); if(h) h.textContent = '端末一覧（全'+MREG_TERMS.length+'台）';
+}
+/*── 端末台帳の編集（追加・削除・番号変更／管理者のみ） ──*/
+let GPS_TERM_EDIT = false, GPS_TERM_DRAFT = [];   // 編集中の行 [{key, orig, no, memo, del}]
+function gpsNote(){ return {kans:GPSTERM, terms:MREG_TERMS.map(function(t){ var o={no:t}; if(GPS_TERM_MEMO[t]) o.memo=GPS_TERM_MEMO[t]; return o; })}; }
+function gpsTermToolbar(){
+  var bar=document.getElementById('gps-term-bar'); if(!bar) return;
+  var adm = isAdmin() && !READONLY;
+  if(!adm){ bar.innerHTML=''; return; }
+  bar.innerHTML = GPS_TERM_EDIT
+    ? '<button class="btn sec sm" onclick="gpsTermAddRow()">＋ 端末を追加</button><button class="btn sec sm" onclick="gpsTermCancel()">やめる</button><button class="btn sm" onclick="gpsTermSave()">💾 保存</button>'
+    : '<button class="btn sec sm" onclick="gpsTermStart()">⚙ 端末の追加・削除・番号変更</button>';
+}
+// 台帳にない番号が機械調書・官貸車で使われていたら、一覧の最後に出す
+function gpsOrphanRows(){
+  var seen={}, out=[];
+  MREG.forEach(function(m){ var t=String(m.termno||'').trim(); if(m.gps && t && MREG_TERMS.indexOf(t)<0 && !seen[t]){ seen[t]=1; out.push(t); } });
+  GPSTERM.forEach(function(k){ var t=String(k.termno||'').trim(); if(t && MREG_TERMS.indexOf(t)<0 && !seen[t]){ seen[t]=1; out.push(t); } });
+  return out.map(function(t){
+    var asg=gpsAssignments(t);
+    return '<tr class="gps-dup"><td class="mono gps-tno">'+esc(t)+'</td><td class="gps-kindcol">'+esc(termKind(t))+'</td>'
+      + '<td class="gps-statecol"><span class="gps-dupwarn">⚠台帳にない番号</span></td>'
+      + '<td class="gps-asgcol">'+asg.map(function(a){ return '<div class="gps-asg">'+(a.src==='mreg'?'<span class="gps-srctag mreg">機械調書</span>':'<span class="gps-srctag kan">官貸車</span>')+esc(a.label)+(a.company?' <span class="gps-comp">'+esc(a.company)+'</span>':'')+'</div>'; }).join('')+'</td>'
+      + '<td class="gps-memo">台帳に追加するか、機械側の番号を直してください</td></tr>';
+  }).join('');
+}
+function gpsTermStart(){
+  if(READONLY || !isAdmin()){ toast('管理者のみ変更できます'); return; }
+  GPS_TERM_DRAFT = MREG_TERMS.map(function(t,i){ return {key:'k'+i, orig:t, no:t, memo:GPS_TERM_MEMO[t]||'', del:false}; });
+  GPS_TERM_EDIT = true; renderGpstermMaster();
+}
+function gpsTermCancel(){ GPS_TERM_EDIT = false; GPS_TERM_DRAFT = []; renderGpstermMaster(); }
+function gpsTermAddRow(){
+  var last = GPS_TERM_DRAFT.length ? GPS_TERM_DRAFT[GPS_TERM_DRAFT.length-1].no : '';
+  var key='n'+Date.now();
+  GPS_TERM_DRAFT.push({key:key, orig:'', no:gpsNextNo(last), memo:'', del:false});
+  renderGpsTermEdit();
+  setTimeout(function(){ var inp=document.querySelector('#gps-master-body input[data-k="'+key+'"]'); if(inp){ inp.focus(); inp.select(); inp.scrollIntoView({block:'center'}); } }, 30);
+}
+// 「厚別区北地区09」→「厚別区北地区10」のように、末尾の数字を1つ進めた番号（使われていない番号になるまで）
+function gpsNextNo(base){
+  var m=String(base||'').match(/^(.*?)(\d+)$/); if(!m) return '';
+  var n=+m[2], w=m[2].length, cand;
+  do{ n++; cand = m[1] + String(n).padStart(w,'0'); }while(GPS_TERM_DRAFT.some(function(d){ return d.no===cand; }) && n<100000);
+  return cand;
+}
+function gpsTermSetDraft(key, field, val){ var d=GPS_TERM_DRAFT.find(function(x){ return x.key===key; }); if(!d) return; d[field]=val; if(field==='del') renderGpsTermEdit(); else if(field==='no'){ var tr=document.querySelector('#gps-master-body tr[data-k="'+key+'"]'); if(tr){ var kc=tr.querySelector('.gps-kindcol'); if(kc) kc.textContent=termKind(val); } } }
+function renderGpsTermEdit(){
+  var tb=document.getElementById('gps-master-body'), thead=document.getElementById('gps-master-head'); if(!tb) return;
+  if(thead) thead.innerHTML='<tr><th>端末番号</th><th>区分</th><th>装着機械・運転車両</th><th>メモ（故障・返却など）</th><th>削除</th></tr>';
+  tb.innerHTML = GPS_TERM_DRAFT.map(function(d){
+    var asg = d.orig ? gpsAssignments(d.orig) : [];
+    var asgTxt = asg.map(function(a){ return esc(a.label)+(a.company?'（'+esc(a.company)+'）':''); }).join('、');
+    var changed = d.orig && d.no.trim()!==d.orig;
+    return '<tr data-k="'+esc(d.key)+'" class="'+(d.del?'gps-free':'')+'" style="'+(d.del?'opacity:.5;text-decoration:line-through':'')+'">'
+      + '<td><input class="mreg-in mono" data-k="'+esc(d.key)+'" value="'+esc(d.no)+'" placeholder="例）厚別区北地区10" oninput="gpsTermSetDraft(\''+esc(d.key)+'\',\'no\',this.value)"'+(d.del?' disabled':'')+'>'
+      +   (changed?'<div class="hint" style="margin:2px 0 0;color:#b86e00">元：'+esc(d.orig)+'</div>':'')+(!d.orig?'<div class="hint" style="margin:2px 0 0;color:#1a7f37">新しい端末</div>':'')+'</td>'
+      + '<td class="gps-kindcol">'+esc(termKind(d.no))+'</td>'
+      + '<td class="gps-asgcol">'+(asgTxt||'<span class="gps-empty">空き</span>')+'</td>'
+      + '<td><input class="mreg-in" value="'+esc(d.memo)+'" placeholder="メモ" oninput="gpsTermSetDraft(\''+esc(d.key)+'\',\'memo\',this.value)"'+(d.del?' disabled':'')+'></td>'
+      + '<td style="text-align:center"><input type="checkbox"'+(d.del?' checked':'')+' title="この端末を台帳から外す" onchange="gpsTermSetDraft(\''+esc(d.key)+'\',\'del\',this.checked)"></td>'
+      + '</tr>';
+  }).join('');
+  var s=document.getElementById('gps-master-total'); if(s) s.textContent='編集中：'+GPS_TERM_DRAFT.filter(function(d){ return !d.del; }).length+'端末';
+}
+async function gpsTermSave(){
+  if(READONLY || !isAdmin()){ toast('管理者のみ変更できます'); return; }
+  var keep = GPS_TERM_DRAFT.filter(function(d){ return !d.del; });
+  var seen={};
+  for(var i=0;i<keep.length;i++){
+    var no=keep[i].no.trim();
+    if(!no){ alert('端末番号が空の行があります。番号を入れるか、「削除」にチェックしてください。'); return; }
+    if(seen[no]){ alert('同じ端末番号が2つあります：'+no); return; }
+    seen[no]=1;
+  }
+  // 番号を変えた端末・外す端末を使っている機械・官貸車
+  var renames = keep.filter(function(d){ return d.orig && d.no.trim()!==d.orig; });
+  var removes = GPS_TERM_DRAFT.filter(function(d){ return d.del && d.orig; });
+  var renUsed = renames.filter(function(d){ return gpsAssignments(d.orig).length; });
+  var remUsed = removes.filter(function(d){ return gpsAssignments(d.orig).length; });
+  var msg = '端末の台帳を保存します。\n'
+    + '　追加 '+keep.filter(function(d){ return !d.orig; }).length+'件／番号変更 '+renames.length+'件／削除 '+removes.length+'件';
+  if(renUsed.length) msg += '\n\n番号を変えた端末のうち '+renUsed.length+'件は機械に付いています。機械調書・官貸車の端末番号も新しい番号に書き換えます。\n'+renUsed.map(function(d){ return '　'+d.orig+' → '+d.no.trim(); }).join('\n');
+  if(remUsed.length) msg += '\n\n削除する端末のうち '+remUsed.length+'件は機械に付いたままです（機械側の番号はそのまま残り、一覧の最後に「台帳にない番号」と出ます）。\n'+remUsed.map(function(d){ return '　'+d.orig+'：'+gpsAssignments(d.orig).map(function(a){ return a.label; }).join('、'); }).join('\n');
+  if(!confirm(msg+'\n\nよろしいですか？')) return;
+  // 機械調書・官貸車の番号を書き換え
+  var mregTouched = 0;
+  renames.forEach(function(d){
+    var from=d.orig, to=d.no.trim();
+    MREG.forEach(function(m){ if(String(m.termno||'').trim()===from){ m.termno=to; MREG_DIRTY[m.id]=true; mregTouched++; } });
+    GPSTERM.forEach(function(k){ if(String(k.termno||'').trim()===from) k.termno=to; });
+  });
+  var memo={}; keep.forEach(function(d){ if(d.memo.trim()) memo[d.no.trim()]=d.memo.trim(); });
+  var prevT = MREG_TERMS, prevM = GPS_TERM_MEMO;
+  MREG_TERMS = keep.map(function(d){ return d.no.trim(); }); GPS_TERM_MEMO = memo;
+  var sub={year:'__GPSTERM__', company:'GPS端末', doc:'kans', status:'', date:'', link:'', note:JSON.stringify(gpsNote())};
+  if(GPSTERM_ROW!=null) sub.row=GPSTERM_ROW;
+  var res=await callApi({action:'saveSub', sub:sub});
+  if(!(res && res.ok)){ MREG_TERMS=prevT; GPS_TERM_MEMO=prevM; alert('保存できませんでした'+(res&&res.error?'：'+res.error:'')); return; }
+  if(!offline && res.row!=null) GPSTERM_ROW=res.row;
+  GPS_TERMS_SAVED = true; GPS_TERM_EDIT = false; GPS_TERM_DRAFT = [];
+  if(mregTouched) await mregSave(false);
+  renderGpsterm();
+  toast(offline ? '保存しました（オフライン：この端末のみ）' : 'GPS端末の台帳を保存しました（'+MREG_TERMS.length+'端末）'+(mregTouched?'。機械調書の端末番号 '+mregTouched+'台も書き換えました':''));
 }
 function renderGpstermKan(){
   var tb=document.getElementById('gps-kan-body'); if(!tb) return;
@@ -4957,7 +5071,7 @@ var _gpsSaveTimer=null;
 function gpsKanSaveDebounced(){ if(_gpsSaveTimer) clearTimeout(_gpsSaveTimer); _gpsSaveTimer=setTimeout(function(){ gpsKanSave(false); }, 800); }
 async function gpsKanSave(showToast){
   if(READONLY) return;
-  var sub={year:'__GPSTERM__', company:'GPS端末', doc:'kans', status:'', date:'', link:'', note:JSON.stringify({kans:GPSTERM})};
+  var sub={year:'__GPSTERM__', company:'GPS端末', doc:'kans', status:'', date:'', link:'', note:JSON.stringify(gpsNote())};
   if(GPSTERM_ROW!=null) sub.row=GPSTERM_ROW;
   var res=await callApi({action:'saveSub', sub:sub});
   if(res && res.ok){
