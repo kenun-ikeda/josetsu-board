@@ -6548,12 +6548,12 @@ function loadHaisetsuFrame(){
   const mode = READONLY ? 'view' : 'edit';
   if(HSFRAME_MODE===mode && f.src && f.src.indexOf('about:blank')<0) return;  // 同じモードなら再読込しない
   HSFRAME_MODE = mode;
-  f.src = HAISETSU_SRC + '?embed=' + mode;
+  f.src = HAISETSU_SRC + '?embed=' + mode + '&t=' + Date.now();   // 毎回最新の画面を読む（ブラウザに古い画面が残らないように）
 }
 // 排雪シフトを別タブ（全画面）で開く。今のログイン状態（編集/閲覧）を引き継ぐ。
 function openHaisetsuNewTab(){
   const mode = READONLY ? 'view' : 'edit';
-  window.open(HAISETSU_SRC + '?embed=' + mode, '_blank', 'noopener');
+  window.open(HAISETSU_SRC + '?embed=' + mode + '&t=' + Date.now(), '_blank', 'noopener');
 }
 
 /*════════════════ タブ切替 ════════════════*/
