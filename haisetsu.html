@@ -783,7 +783,7 @@ async function saveCfg(){
 // ネットを見られない人に渡す用。今のタブ（A班・B班・班なし・全体）の予定を、選んだ期間だけ A4横で印刷する。
 let BAN_PF = null, BAN_PT = null;
 function banPrintCtl(){
-  if(BAN_PF==null){ BAN_PF = todayISO(); BAN_PT = addDaysISO(BAN_PF, 6); }
+  if(BAN_PF==null){ BAN_PF = banNextDate(); BAN_PT = addDaysISO(BAN_PF, 6); }
   return '<div class="ban-print-ctl">'
     + '<span class="lbl">🖨 予定表を印刷（A4横）</span>'
     + '<input type="date" value="'+esc(BAN_PF)+'" onchange="BAN_PF=this.value">'
@@ -791,11 +791,14 @@ function banPrintCtl(){
     + '<input type="date" value="'+esc(BAN_PT)+'" onchange="BAN_PT=this.value">'
     + '<button class="btn sec sm" onclick="banPrintQuick(0)">今日から1週間</button>'
     + '<button class="btn sec sm" onclick="banPrintQuick(1)">明日だけ</button>'
+    + '<button class="btn sec sm" onclick="banPrintQuick(2)">次の予定から1週間</button>'
     + '<button class="btn" onclick="printBan()">🖨 印刷</button>'
     + '</div>';
 }
 function addDaysISO(iso, n){ const m=String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})$/); if(!m) return iso; const d=new Date(+m[1], +m[2]-1, +m[3]+n); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
-function banPrintQuick(k){ const t=todayISO(); if(k===1){ BAN_PF=addDaysISO(t,1); BAN_PT=BAN_PF; } else { BAN_PF=t; BAN_PT=addDaysISO(t,6); } renderTab(); }
+// 今日以降で最初に予定がある日（なければ今日）。期間の初期値に使う
+function banNextDate(){ const t=todayISO(); const ds=ENTRIES.map(function(e){ return e.date; }).filter(function(d){ return d && d>=t; }).sort(); return ds[0] || t; }
+function banPrintQuick(k){ const t=todayISO(); if(k===1){ BAN_PF=addDaysISO(t,1); BAN_PT=BAN_PF; } else if(k===2){ BAN_PF=banNextDate(); BAN_PT=addDaysISO(BAN_PF,6); } else { BAN_PF=t; BAN_PT=addDaysISO(t,6); } renderTab(); }
 function printBan(){
   if(BAN_PF && BAN_PT && BAN_PF>BAN_PT){ toast('期間の開始・終了を確認してください'); return; }
   const isAll=(CUR_TAB==='all'), isNone=(CUR_TAB==='none'), ban=(isAll||isNone)?null:CUR_TAB;
