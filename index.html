@@ -76,6 +76,8 @@
   .notice-item .ni-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
   .ni-file{display:inline-flex;align-items:center;gap:6px;border:1px solid #9fb8dc;background:#fff;color:var(--accent);border-radius:8px;padding:5px 10px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;max-width:100%}
   .ni-file:hover{background:#eef4fc}
+  th.gps-sorth{cursor:pointer;user-select:none;white-space:nowrap}
+  th.gps-sorth:hover{background:#e1ebf7}
   .ni-file .nf-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
   .ni-file .nf-size{font-weight:400;color:var(--muted);font-size:11px}
   .ni-file .nf-x{border:none;background:none;color:var(--bad);font-size:15px;cursor:pointer;padding:0 0 0 4px;line-height:1}
@@ -4864,9 +4866,12 @@ function renderGpstermMaster(){
   var tb=document.getElementById('gps-master-body'); if(!tb) return;
   gpsTermToolbar();
   if(GPS_TERM_EDIT){ renderGpsTermEdit(); return; }
-  var thead=document.getElementById('gps-master-head'); if(thead) thead.innerHTML='<tr><th>端末番号</th><th>区分</th><th>状態</th><th>装着機械・運転車両</th><th>メモ</th></tr>';
+  var thead=document.getElementById('gps-master-head');
+  if(thead) thead.innerHTML='<tr><th class="gps-sorth" onclick="gpsTermSortToggle()" title="押すたびに 昇順→降順→台帳の順">端末番号 '+(GPS_TERM_SORT===1?'▲':(GPS_TERM_SORT===-1?'▼':'<span style="opacity:.4">⇅</span>'))+'</th><th>区分</th><th>状態</th><th>装着機械・運転車両</th><th>メモ</th></tr>';
+  var view = MREG_TERMS.slice();
+  if(GPS_TERM_SORT) view.sort(function(a,b){ return GPS_TERM_SORT * String(a).localeCompare(String(b), 'ja', {numeric:true}); });
   var used=0, dup=0;
-  tb.innerHTML = MREG_TERMS.map(function(t){
+  tb.innerHTML = view.map(function(t){
     var asg = gpsAssignments(t);
     var on = asg.length>0; if(on) used++;
     var isDup = asg.length>1; if(isDup) dup++;
@@ -4892,7 +4897,10 @@ function renderGpstermMaster(){
   var h=document.getElementById('gps-master-title'); if(h) h.textContent = '端末一覧（全'+MREG_TERMS.length+'台）';
 }
 /*── 端末台帳の編集（追加・削除・番号変更／管理者のみ） ──*/
-let GPS_TERM_EDIT = false, GPS_TERM_DRAFT = [];   // 編集中の行 [{key, orig, no, memo, del}]
+let GPS_TERM_EDIT = false, GPS_TERM_DRAFT = [];
+// 端末一覧の並び：0＝台帳の順、1＝端末番号の昇順、-1＝降順（この端末に記憶）
+let GPS_TERM_SORT = (function(){ try{ return Number(localStorage.getItem('josetsu_gps_sort'))||0; }catch(_){ return 0; } })();
+function gpsTermSortToggle(){ GPS_TERM_SORT = GPS_TERM_SORT===0 ? 1 : (GPS_TERM_SORT===1 ? -1 : 0); try{ localStorage.setItem('josetsu_gps_sort', String(GPS_TERM_SORT)); }catch(_){} renderGpstermMaster(); }   // 編集中の行 [{key, orig, no, memo, del}]
 function gpsNote(){ return {kans:GPSTERM, terms:MREG_TERMS.map(function(t){ var o={no:t}; if(GPS_TERM_MEMO[t]) o.memo=GPS_TERM_MEMO[t]; return o; })}; }
 function gpsTermToolbar(){
   var bar=document.getElementById('gps-term-bar'); if(!bar) return;
