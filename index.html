@@ -81,6 +81,10 @@
   .ni-file .nf-x{border:none;background:none;color:var(--bad);font-size:15px;cursor:pointer;padding:0 0 0 4px;line-height:1}
   .notice-compose.drag{outline:2px dashed var(--accent);outline-offset:2px;background:#eef4fc}
   #notice-pending{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .notice-search{display:flex;align-items:center;gap:8px;margin:12px 0 8px;padding:6px 10px;border:1px solid #c9d3df;border-radius:10px;background:#fff}
+  .notice-search .ns-ic{font-size:15px;opacity:.7}
+  .notice-search input{flex:1;min-width:0;border:none;outline:none;font-size:15px;padding:6px 2px;font-family:inherit;background:transparent}
+  .notice-item mark{background:#ffe27a;color:inherit;padding:0 1px;border-radius:2px}
   #notice-pending:empty{display:none}
 
   /* ---------- tabs ---------- */
@@ -862,6 +866,12 @@
           </div>
         </div>
         <p class="hint" style="margin-top:6px">投稿するとそれぞれ別の項目として一覧に残ります（他の人の投稿を上書きしません）。不要になった項目は「削除」で消せます。PDFは1件10MBまで・1投稿5件まで添付できます（ここにドラッグしても添付できます）。添付したPDFは公開リンクを作らずに保管し、このボードにアカウントでログインした人だけが開けます。</p>
+        <div class="notice-search">
+          <span class="ns-ic">🔍</span>
+          <input id="notice-q" type="search" placeholder="お知らせを検索（本文・名前・日付・添付ファイル名）　例：スキー　12-25" oninput="renderNotices()">
+          <button type="button" id="notice-q-clear" class="btn sec sm" style="display:none" onclick="document.getElementById('notice-q').value='';renderNotices();document.getElementById('notice-q').focus()">クリア</button>
+        </div>
+        <div id="notice-hit" class="hint" style="margin:0 0 6px;display:none"></div>
         <div id="notice-list" class="notice-list"></div>
       </div>
       <div class="card">
@@ -4169,16 +4179,27 @@ function renderSummary(){
 function renderNotices(){
   const listEl = document.getElementById('notice-list');
   if(!listEl) return;
-  const list = (NOTICES || []).slice().sort(function(a,b){
+  const all = (NOTICES || []).slice().sort(function(a,b){
     return String(b.ts||'').localeCompare(String(a.ts||''));   // 新しい順
   });
-  listEl.innerHTML = list.map(function(n){
+  // 検索：空白で区切った言葉をすべて含むものだけ（大文字小文字・全角半角は区別しない）
+  const qEl = document.getElementById('notice-q');
+  const terms = noticeNorm(qEl ? qEl.value : '').split(/\s+/).filter(Boolean);
+  const list = terms.length ? all.filter(function(n){
+    const hay = noticeNorm([n.ts, n.name, n.body].concat((n.files||[]).map(function(f){ return f.name; })).join(' '));
+    return terms.every(function(t){ return hay.indexOf(t) >= 0; });
+  }) : all;
+  const hl = function(text){ return noticeMark(esc(text||''), terms); };
+  const clr = document.getElementById('notice-q-clear'); if(clr) clr.style.display = terms.length ? '' : 'none';
+  const hit = document.getElementById('notice-hit');
+  if(hit){ hit.style.display = terms.length ? '' : 'none'; hit.textContent = terms.length ? ('「'+(qEl.value||'').trim()+'」で '+list.length+'件 見つかりました（全'+all.length+'件中）') : ''; }
+  listEl.innerHTML = (terms.length && !list.length) ? '<div class="empty">見つかりませんでした。別の言葉でお試しください。</div>' : list.map(function(n){
     const name = (n.name||'').trim();
-    const bodyHtml = esc(n.body||'').replace(/\n/g, '<br>');
+    const bodyHtml = hl(n.body).replace(/\n/g, '<br>');
     return '<div class="notice-item">'
       + '<div class="ni-head">'
-      +   '<span class="ni-ts">'+esc(n.ts||'')+'</span>'
-      +   (name ? '<span class="ni-name">'+esc(name)+'</span>' : '')
+      +   '<span class="ni-ts">'+hl(n.ts)+'</span>'
+      +   (name ? '<span class="ni-name">'+hl(name)+'</span>' : '')
       +   '<span class="ni-spacer"></span>'
       +   '<button type="button" class="ni-del" data-row="'+esc(String(n.row))+'">削除</button>'
       + '</div>'
@@ -4193,7 +4214,37 @@ function renderNotices(){
     b.onclick = function(){ deleteNotice(b.getAttribute('data-row')); };
   });
   const cnt = document.getElementById('notice-count');
-  if(cnt) cnt.textContent = list.length ? (list.length + '件') : '';
+  if(cnt) cnt.textContent = all.length ? (all.length + '件') : '';
+}
+// 検索用に文字をそろえる（全角英数→半角、大文字→小文字）
+function noticeNorm(t){ t = String(t||''); try{ t = t.normalize('NFKC'); }catch(_){} return t.toLowerCase(); }
+// 表示用（esc済み）の文字の中で、検索語に当たる部分を <mark> で囲む
+function noticeMark(escaped, terms){
+  if(!terms || !terms.length || !escaped) return escaped;
+  // タグや &amp; などを壊さないよう、文字ごとに「そろえた文字」と元の位置を持って探す
+  const src = escaped; let norm = '', map = [];
+  for(let i=0;i<src.length;i++){
+    if(src[i]==='&'){ const j = src.indexOf(';', i); if(j>i && j-i<8){ const ent = src.slice(i, j+1); const ch = ({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'"})[ent]; if(ch){ norm += noticeNorm(ch); map.push([i, j+1]); i = j; continue; } } }
+    const c = noticeNorm(src[i]);
+    for(let k=0;k<c.length;k++){ norm += c[k]; map.push([i, i+1]); }
+  }
+  const marks = new Array(src.length+1).fill(0);
+  terms.forEach(function(t){
+    let p = 0;
+    while(t && (p = norm.indexOf(t, p)) >= 0){
+      const a = map[p][0], b = map[p+t.length-1][1];
+      marks[a] += 1; marks[b] -= 1; p += t.length;
+    }
+  });
+  let out = '', depth = 0;
+  for(let i=0;i<=src.length;i++){
+    const nd = depth + marks[i];
+    if(depth<=0 && nd>0) out += '<mark>';
+    if(depth>0 && nd<=0) out += '</mark>';
+    depth = nd;
+    if(i<src.length) out += src[i];
+  }
+  return out;
 }
 
 // 新規投稿：1件を行として追加。他の人の投稿はそのまま残る（上書きしない）。
