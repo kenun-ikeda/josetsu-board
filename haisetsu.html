@@ -876,9 +876,10 @@ function faxRowsForKeibi(){
 function renderFaxTab(){
   const main=document.getElementById('main');
   if(FAX_FROM==null){ const r=faxDefaultRange(); FAX_FROM=r.from; FAX_TO=r.to; }
-  if(!Object.keys(FAX_SEL).length){ COMPANIES.forEach(function(c){ FAX_SEL[c]=true; }); FAX_SEL['__motomura__']=true; FAX_SEL['__keibi__']=true; }
-  COMPANIES.forEach(function(c){ if(!(c in FAX_SEL)) FAX_SEL[c]=true; });
-  if(!('__keibi__' in FAX_SEL)) FAX_SEL['__keibi__']=true;
+  // 送信先のチェックは、最初はすべて外しておく（2026-12-25 ユーザー指定）。送る相手だけチェックする
+  COMPANIES.forEach(function(c){ if(!(c in FAX_SEL)) FAX_SEL[c]=false; });
+  if(!('__motomura__' in FAX_SEL)) FAX_SEL['__motomura__']=false;
+  if(!('__keibi__' in FAX_SEL)) FAX_SEL['__keibi__']=false;
   let checks = COMPANIES.map(function(c){
     return '<label><input type="checkbox" '+(FAX_SEL[c]?'checked':'')+' onchange="faxToggle(\''+jsarg(c)+'\',this.checked)">'+esc(c)+'</label>';
   }).join('')
@@ -956,10 +957,13 @@ function renderFaxPreview(){
   COMPANIES.forEach(function(c){ if(FAX_SEL[c]) sheets += faxSheet(c, faxRowsForCompany(c), {header:'台数',unit:'台'}); });
   if(FAX_SEL['__motomura__']) sheets += faxSheet('モトムラ', faxRowsForMotomura(), {header:'台数',unit:'台'});
   if(FAX_SEL['__keibi__']) sheets += faxSheet('タウン警備', faxRowsForKeibi(), {header:'人数',unit:'名',guard:true});
-  wrap.innerHTML = sheets || '<div class="empty">この期間に予定のある送信先がありません（または未チェックです）。期間やチェックを確認してください。</div>';
+  const anySel = Object.keys(FAX_SEL).some(function(k){ return FAX_SEL[k]; });
+  wrap.innerHTML = sheets || (anySel ? '<div class="empty">チェックした送信先には、この期間の予定がありません。期間やチェックを確認してください。</div>'
+                                      : '<div class="empty">送信先にチェックを入れると、ここに用紙が出ます。</div>');
 }
 function printFax(){
   if(FAX_FROM && FAX_TO && FAX_FROM>FAX_TO){ toast('期間の開始・終了を確認してください'); return; }
+  if(!Object.keys(FAX_SEL).some(function(k){ return FAX_SEL[k]; })){ toast('送信先にチェックを入れてください'); return; }
   renderFaxPreview();
   document.body.classList.add('print-fax');
   window.print();
