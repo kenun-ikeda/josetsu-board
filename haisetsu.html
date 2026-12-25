@@ -153,8 +153,36 @@
   .fax-foot p{margin:0}
   .fax-contacts{margin-top:10px;font-size:14px;font-weight:700;line-height:2;text-align:right}
   .fax-empty{color:var(--muted);font-size:13px}
+  /* ---------- 班の予定表（A4横で印刷） ---------- */
+  .ban-print-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border:1px dashed var(--line);border-radius:10px;background:#fafcff}
+  .ban-print-ctl input[type="date"]{font-weight:700;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-family:inherit}
+  .ban-print-ctl .lbl{font-weight:800;font-size:13px}
+  #ban-print{display:none}
+  .bp-head{display:flex;align-items:flex-end;gap:12px;margin:0 0 6px}
+  .bp-ttl{font-size:18px;font-weight:800}
+  .bp-range{font-size:14px;font-weight:700}
+  .bp-asof{margin-left:auto;font-size:11px;color:#555}
+  .fax-save{display:flex;align-items:center;gap:8px;margin-top:8px}
+  .fax-meetin .grp{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fbfdff}
+  .fax-meetin .grp h4{margin:0 0 6px;font-size:13px;color:var(--accent)}
+  .fax-meetin .grp .fld{min-width:150px}
+  .fax-meetin .grp .two{display:flex;gap:10px;flex-wrap:wrap}
+  @page banland{ size:A4 landscape; margin:8mm; }
   @media print{
     @page{ size:A4 portrait; margin:12mm; }
+    body.print-ban{ background:#fff; }
+    body.print-ban #app > *:not(main), body.print-ban header, body.print-ban nav, body.print-ban #offline-banner, body.print-ban #drawer,
+    body.print-ban #scrim, body.print-ban #toast, body.print-ban .offline-badge, body.print-ban #demo-banner{ display:none !important; }
+    body.print-ban main > *:not(#ban-print){ display:none !important; }
+    body.print-ban main{ max-width:none; margin:0; padding:0; }
+    body.print-ban #ban-print{ display:block !important; page:banland; }
+    body.print-ban #ban-print table.sheet{ min-width:0; font-size:10.5px; }
+    body.print-ban #ban-print table.sheet thead th{ position:static; font-size:10px; }
+    body.print-ban #ban-print table.sheet thead{ display:table-header-group; }
+    body.print-ban #ban-print table.sheet tr{ page-break-inside:avoid; }
+    body.print-ban #ban-print table.sheet th, body.print-ban #ban-print table.sheet td{ border-color:#555; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+    body.print-ban .bp-sheet{ page:banland; page-break-after:always; }
+    body.print-ban .bp-sheet:last-child{ page-break-after:auto; }
     body.print-fax{ background:#fff; }
     body.print-fax header, body.print-fax nav, body.print-fax #offline-banner, body.print-fax #drawer,
     body.print-fax #scrim, body.print-fax #toast, body.print-fax .offline-badge, body.print-fax .fax-controls{ display:none !important; }
@@ -341,6 +369,7 @@ async function loadAll(){
       if(Array.isArray(o.companies)&&o.companies.length) COMPANIES=o.companies;
       if(Array.isArray(o.machines)&&o.machines.length) MACHINES=o.machines;
       if(Array.isArray(o.bans)&&o.bans.length) BANS=o.bans;
+      if(o.fax && typeof o.fax==='object') faxApplyCfg(o.fax);
     } else if(s.company==='TPL'){ TPL_ROW=s.row; if(o.templates&&typeof o.templates==='object') TEMPLATES=o.templates; }
     else if(s.company==='ENT'&&s.doc){ o.row=s.row; if(!o.id) o.id=s.doc; if(!o.machines) o.machines={}; if(!o.dumps) o.dumps={}; o.workers=toNameArr(o.workers); o.sewa=toNameArr(o.sewa); ENTRIES.push(o); }
   });
@@ -400,9 +429,11 @@ function renderTab(){
     + '</div>'
     + '<p class="hint">行をクリックすると右側の入力パネルが開いて編集できます。'
     +   (isAll?'（班・日付・昼夜で並んでいます）':(isNone?'（班を決めずに入れた予定の一覧です）':''))+'</p>'
+    + banPrintCtl()
     + '<div class="tbl-scroll" style="margin-top:10px">'+sheetHtml(list,isAll)+'</div>'
     + cardsHtml(list,isAll)
-    + '</div>';
+    + '</div>'
+    + '<div id="ban-print"></div>';
   wireSheet();
 }
 function sheetHtml(list,isAll){
@@ -741,19 +772,78 @@ function saveMembersFromSettings(){
   saveCfg().then(function(ok){ if(ok) toast(offline?'保存しました（オフライン）':'名簿を保存しました'); });
 }
 async function saveCfg(){
-  const sub={year:'__HS__',company:'CFG',doc:'config',status:'',date:'',link:'',note:JSON.stringify({members:MEMBERS,companies:COMPANIES,machines:MACHINES,bans:BANS})};
+  const sub={year:'__HS__',company:'CFG',doc:'config',status:'',date:'',link:'',note:JSON.stringify({members:MEMBERS,companies:COMPANIES,machines:MACHINES,bans:BANS,fax:FAX_CFG})};
   if(CFG_ROW!=null) sub.row=CFG_ROW;
   const res=await callApi({action:'saveSub',sub:sub});
   if(res&&res.ok){ if(!offline&&res.row!=null) CFG_ROW=res.row; return true; }
   toast('保存に失敗：'+(res&&res.error?res.error:'不明')); return false;
 }
 
+/*═══════════ 班の予定表（A4横で印刷・2026-12-25） ═══════════*/
+// ネットを見られない人に渡す用。今のタブ（A班・B班・班なし・全体）の予定を、選んだ期間だけ A4横で印刷する。
+let BAN_PF = null, BAN_PT = null;
+function banPrintCtl(){
+  if(BAN_PF==null){ BAN_PF = todayISO(); BAN_PT = addDaysISO(BAN_PF, 6); }
+  return '<div class="ban-print-ctl">'
+    + '<span class="lbl">🖨 予定表を印刷（A4横）</span>'
+    + '<input type="date" value="'+esc(BAN_PF)+'" onchange="BAN_PF=this.value">'
+    + '<span style="font-weight:800">〜</span>'
+    + '<input type="date" value="'+esc(BAN_PT)+'" onchange="BAN_PT=this.value">'
+    + '<button class="btn sec sm" onclick="banPrintQuick(0)">今日から1週間</button>'
+    + '<button class="btn sec sm" onclick="banPrintQuick(1)">明日だけ</button>'
+    + '<button class="btn" onclick="printBan()">🖨 印刷</button>'
+    + '</div>';
+}
+function addDaysISO(iso, n){ const m=String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})$/); if(!m) return iso; const d=new Date(+m[1], +m[2]-1, +m[3]+n); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function banPrintQuick(k){ const t=todayISO(); if(k===1){ BAN_PF=addDaysISO(t,1); BAN_PT=BAN_PF; } else { BAN_PF=t; BAN_PT=addDaysISO(t,6); } renderTab(); }
+function printBan(){
+  if(BAN_PF && BAN_PT && BAN_PF>BAN_PT){ toast('期間の開始・終了を確認してください'); return; }
+  const isAll=(CUR_TAB==='all'), isNone=(CUR_TAB==='none'), ban=(isAll||isNone)?null:CUR_TAB;
+  let list = ENTRIES.filter(function(e){ return (isAll ? true : (isNone ? !e.ban : e.ban===ban)) && e.date && (!BAN_PF || e.date>=BAN_PF) && (!BAN_PT || e.date<=BAN_PT); });
+  list.sort(function(a,b){ return (a.date||'').localeCompare(b.date||'') || (a.dn==='夜'?1:0)-(b.dn==='夜'?1:0) || (a.ban||'').localeCompare(b.ban||''); });
+  if(!list.length){ toast('この期間に予定がありません'); return; }
+  const name = isAll ? '全体（すべての班）' : (isNone ? '班なし' : ban);
+  const wrap = document.getElementById('ban-print'); if(!wrap) return;
+  wrap.innerHTML = '<div class="bp-sheet">'
+    + '<div class="bp-head"><span class="bp-ttl">'+esc(name)+'　排雪予定表</span>'
+    + '<span class="bp-range">'+esc(fmtMD(BAN_PF)+'('+wdOf(BAN_PF)+')')+' 〜 '+esc(fmtMD(BAN_PT)+'('+wdOf(BAN_PT)+')')+'</span>'
+    + '<span class="bp-asof">'+esc(fmtMD(todayISO()))+'時点</span></div>'
+    + sheetHtml(list, isAll)
+    + '</div>';
+  document.body.classList.add('print-ban');
+  window.print();
+  setTimeout(function(){ document.body.classList.remove('print-ban'); wrap.innerHTML=''; }, 400);
+}
+
 /*═══════════ FAX予定表（印刷） ═══════════*/
 // 実際に各社へFAXしている用紙（排雪予定）の体裁に合わせる。
 // 送信先ごとに1枚：右上に「会社名 様」、集合時間・集合場所、表（月日/曜日/作業箇所・町内会/雪堆積場/昼夜/台数）、下に定型文＋連絡先。
-let FAX_FROM=null, FAX_TO=null, FAX_SEL={}, FAX_TIME='', FAX_PLACE='', FAX_SHIFT='both';
-// 連絡先（担当名＋電話）は変わることがあるので一カ所で編集。1行1件。
-let FAX_CONTACT_TEXT = '㈱ケンウン　大畑　090-4873-6726\n㈱ケンウン　鈴木　080-5727-7818';
+let FAX_FROM=null, FAX_TO=null, FAX_SEL={}, FAX_SHIFT='both';
+// 集合時間・集合場所は、ダンプ用（各社ダンプ・モトムラ）とガードマン用（タウン警備）で別々（2026-12-25）
+let FAX_TIME='', FAX_PLACE='', FAX_G_TIME='', FAX_G_PLACE='';
+// 連絡先（担当名＋電話）は変わることがあるので一カ所で編集。1行1件。「既定として保存」で全員共通の初期値になる（設定行 CFG の fax）
+const FAX_CONTACT_DEFAULT = '㈱ケンウン　大畑　090-4873-6726\n㈱ケンウン　鈴木　080-5727-7818';
+let FAX_CONTACT_TEXT = FAX_CONTACT_DEFAULT;
+let FAX_CFG = null;   // 保存済みの既定 {contacts, dumpTime, dumpPlace, guardTime, guardPlace}
+function faxApplyCfg(f){
+  FAX_CFG = {contacts:String(f.contacts==null?FAX_CONTACT_DEFAULT:f.contacts), dumpTime:String(f.dumpTime||''), dumpPlace:String(f.dumpPlace||''), guardTime:String(f.guardTime||''), guardPlace:String(f.guardPlace||'')};
+  FAX_CONTACT_TEXT = FAX_CFG.contacts; FAX_TIME = FAX_CFG.dumpTime; FAX_PLACE = FAX_CFG.dumpPlace; FAX_G_TIME = FAX_CFG.guardTime; FAX_G_PLACE = FAX_CFG.guardPlace;
+}
+function faxCfgNow(){ return {contacts:FAX_CONTACT_TEXT, dumpTime:FAX_TIME, dumpPlace:FAX_PLACE, guardTime:FAX_G_TIME, guardPlace:FAX_G_PLACE}; }
+function faxCfgDirty(){ const a = FAX_CFG || {contacts:FAX_CONTACT_DEFAULT, dumpTime:'', dumpPlace:'', guardTime:'', guardPlace:''}; return JSON.stringify(a)!==JSON.stringify(faxCfgNow()); }
+async function faxSaveDefault(){
+  if(READONLY){ toast('閲覧モードのため保存できません'); return; }
+  const prev = FAX_CFG; FAX_CFG = faxCfgNow();
+  const ok = await saveCfg();
+  if(ok) toast(offline?'保存しました（オフライン：共有されていません）':'集合時間・集合場所・連絡先を既定として保存しました');
+  else FAX_CFG = prev;
+  faxMarkDirty();
+}
+function faxResetDefault(){
+  if(FAX_CFG) faxApplyCfg(FAX_CFG); else { FAX_CONTACT_TEXT=FAX_CONTACT_DEFAULT; FAX_TIME=FAX_PLACE=FAX_G_TIME=FAX_G_PLACE=''; }
+  renderFaxTab();
+}
+function faxMarkDirty(){ const el=document.getElementById('fax-dirty'); if(el) el.textContent = faxCfgDirty() ? '※ 保存した既定から変わっています（この印刷だけ使うならそのままでOK）' : ''; }
 function faxShiftOk(e){ return FAX_SHIFT==='both' || (FAX_SHIFT==='day'&&e.dn==='昼') || (FAX_SHIFT==='night'&&e.dn==='夜'); }
 function faxDefaultRange(){
   const ds=ENTRIES.map(function(e){ return e.date; }).filter(Boolean).sort();
@@ -807,17 +897,25 @@ function renderFaxTab(){
     +   '<button class="btn" onclick="printFax()">🖨 印刷（PDF保存）</button>'
     + '</div>'
     + '<div class="fax-meetin">'
-    +   '<div class="fld"><label>集合時間（期間中共通）</label><input value="'+esc(FAX_TIME)+'" placeholder="例）5:00" oninput="faxSet(\'time\',this.value)"></div>'
-    +   '<div class="fld"><label>集合場所（期間中共通）</label><input value="'+esc(FAX_PLACE)+'" placeholder="例）○○車庫" oninput="faxSet(\'place\',this.value)"></div>'
+    +   '<div class="grp"><h4>🚚 ダンプ用（各社ダンプ・モトムラ）</h4><div class="two">'
+    +     '<div class="fld"><label>集合時間</label><input value="'+esc(FAX_TIME)+'" placeholder="例）5:00" oninput="faxSet(\'time\',this.value)"></div>'
+    +     '<div class="fld"><label>集合場所</label><input value="'+esc(FAX_PLACE)+'" placeholder="例）○○車庫" oninput="faxSet(\'place\',this.value)"></div>'
+    +   '</div></div>'
+    +   '<div class="grp"><h4>🦺 ガードマン用（タウン警備）</h4><div class="two">'
+    +     '<div class="fld"><label>集合時間</label><input value="'+esc(FAX_G_TIME)+'" placeholder="例）5:30" oninput="faxSet(\'gtime\',this.value)"></div>'
+    +     '<div class="fld"><label>集合場所</label><input value="'+esc(FAX_G_PLACE)+'" placeholder="例）○○公園前" oninput="faxSet(\'gplace\',this.value)"></div>'
+    +   '</div></div>'
     +   '<div class="fld" style="min-width:280px;flex:1"><label>連絡先（1行に「担当名　電話番号」）</label><textarea style="min-height:58px" oninput="faxSet(\'contacts\',this.value)">'+esc(FAX_CONTACT_TEXT)+'</textarea></div>'
     + '</div>'
-    + '<p class="hint">送信先（各社＋モトムラ）にチェックを入れ、期間・集合時間・集合場所を指定してください。送信先ごとに1枚ずつ、その相手が入っている日だけが「排雪予定」の用紙で出ます。期間が長いときは自動で複数ページに分かれ、見出しは各ページに付きます。印刷ダイアログで「送信先＝PDFに保存」を選べばPDFにもできます。</p>'
+    + '<div class="fax-save edit-only"><button class="btn sec" onclick="faxSaveDefault()">💾 既定として保存</button><button class="btn sec" onclick="faxResetDefault()">保存した既定に戻す</button><span id="fax-dirty" class="hint" style="margin:0"></span></div>'
+    + '<p class="hint">送信先（各社＋モトムラ）にチェックを入れ、期間・集合時間・集合場所を指定してください。集合時間・集合場所は、ダンプ用（各社ダンプ・モトムラの用紙）とガードマン用（タウン警備の用紙）で別々です。「既定として保存」を押すと、集合時間・集合場所・連絡先が次回から最初に入ります（全員共通）。送信先ごとに1枚ずつ、その相手が入っている日だけが「排雪予定」の用紙で出ます。期間が長いときは自動で複数ページに分かれ、見出しは各ページに付きます。印刷ダイアログで「送信先＝PDFに保存」を選べばPDFにもできます。</p>'
     + '<div class="fax-checks">'+checks+'</div>'
     + '</div>'
     + '<div id="fax-preview"></div>';
   renderFaxPreview();
+  faxMarkDirty();
 }
-function faxSet(k,v){ if(k==='from') FAX_FROM=v; else if(k==='to') FAX_TO=v; else if(k==='time') FAX_TIME=v; else if(k==='place') FAX_PLACE=v; else if(k==='shift') FAX_SHIFT=v; else if(k==='contacts') FAX_CONTACT_TEXT=v; renderFaxPreview(); }
+function faxSet(k,v){ if(k==='from') FAX_FROM=v; else if(k==='to') FAX_TO=v; else if(k==='time') FAX_TIME=v; else if(k==='place') FAX_PLACE=v; else if(k==='gtime') FAX_G_TIME=v; else if(k==='gplace') FAX_G_PLACE=v; else if(k==='shift') FAX_SHIFT=v; else if(k==='contacts') FAX_CONTACT_TEXT=v; renderFaxPreview(); faxMarkDirty(); }
 function faxToggle(key,on){ FAX_SEL[key]=!!on; renderFaxPreview(); }
 function faxSheet(name, rows, opt){
   if(!rows.length) return '';   // その送信先が期間内に無ければ用紙を作らない
@@ -836,8 +934,8 @@ function faxSheet(name, rows, opt){
     + '<div class="fax-ttl">排雪予定</div>'
     + '<div class="fax-sama"><b>'+esc(name)+'</b>　様</div>'
     + '<div class="fax-meet">'
-    +   '<div class="mrow"><span class="ml">集合時間</span><span class="mv">'+esc(FAX_TIME||'')+'</span></div>'
-    +   '<div class="mrow"><span class="ml">集合場所</span><span class="mv">'+esc(FAX_PLACE||'')+'</span></div>'
+    +   '<div class="mrow"><span class="ml">集合時間</span><span class="mv">'+esc((opt.guard?FAX_G_TIME:FAX_TIME)||'')+'</span></div>'
+    +   '<div class="mrow"><span class="ml">集合場所</span><span class="mv">'+esc((opt.guard?FAX_G_PLACE:FAX_PLACE)||'')+'</span></div>'
     + '</div>'
     + '<table class="fax-tbl"><colgroup><col style="width:13%"><col style="width:8%"><col style="width:31%"><col style="width:24%"><col style="width:10%"><col style="width:14%"></colgroup>'
     +   '<thead><tr><th>月日</th><th>曜日</th><th>作業箇所・町内会</th><th>雪堆積場</th><th>昼夜</th><th>'+esc(qHeader)+'</th></tr></thead>'
@@ -854,7 +952,7 @@ function renderFaxPreview(){
   let sheets='';
   COMPANIES.forEach(function(c){ if(FAX_SEL[c]) sheets += faxSheet(c, faxRowsForCompany(c), {header:'台数',unit:'台'}); });
   if(FAX_SEL['__motomura__']) sheets += faxSheet('モトムラ', faxRowsForMotomura(), {header:'台数',unit:'台'});
-  if(FAX_SEL['__keibi__']) sheets += faxSheet('タウン警備', faxRowsForKeibi(), {header:'人数',unit:'名'});
+  if(FAX_SEL['__keibi__']) sheets += faxSheet('タウン警備', faxRowsForKeibi(), {header:'人数',unit:'名',guard:true});
   wrap.innerHTML = sheets || '<div class="empty">この期間に予定のある送信先がありません（または未チェックです）。期間やチェックを確認してください。</div>';
 }
 function printFax(){
