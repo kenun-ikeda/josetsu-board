@@ -4216,6 +4216,7 @@ async function postNotice(){
         toast('PDFを送信中…（'+(i+1)+'/'+NOTICE_PENDING.length+'）'+f.name);
         const b64 = await fileToB64(f);
         const r = await noticeFileApi({action:'uploadNoticeFile', name:f.name, dataB64:b64});
+        if(noticeLoginExpired(r)) return;
         if(!r || !r.ok){ throw new Error((r && (r.message||r.error)) || '送信できませんでした'); }
         uploaded.push({id:r.id, name:r.name, size:r.size});
       }
@@ -4292,6 +4293,12 @@ async function noticeFileApi(payload){
     return await res.json();
   }finally{ clearTimeout(timer); }
 }
+// ログインの有効期限切れ（GASが error:'login' を返した）ときは、ログインし直しを案内する
+function noticeLoginExpired(r){
+  if(!r || r.error!=='login') return false;
+  if(confirm('ログインの有効期限が切れています（ログインは12時間有効です）。\n添付ファイルを使うには、ログインし直してください。\n\n今すぐログイン画面に移りますか？（入力中の内容は消えます）')) logout();
+  return true;
+}
 async function openNoticeFile(id, name){
   if(!noticeFileReady()) return;
   // 先に新しいタブを開いておく（待ったあとに開くとブロックされるため）
@@ -4301,6 +4308,7 @@ async function openNoticeFile(id, name){
   else toast('PDFを読み込んでいます…');
   try{
     const r = await noticeFileApi({action:'getNoticeFile', id:id});
+    if(noticeLoginExpired(r)){ if(w && !w.closed) w.close(); return; }
     if(!r || !r.ok) throw new Error((r && (r.message||r.error)) || '開けませんでした');
     const bin = atob(r.dataB64); const bytes = new Uint8Array(bin.length);
     for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
