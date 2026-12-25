@@ -408,6 +408,14 @@
   .design-row .drbtns{display:flex;gap:4px}
   .design-row .drbtns button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:4px 8px;font-weight:700;cursor:pointer;font-family:inherit;font-size:12px}
   .design-row .drbtns button.del{border-color:#e6b4b0;color:var(--bad)}
+  .design-drop{border:2px dashed #9fb8dc;border-radius:10px;padding:16px;text-align:center;color:var(--accent);font-weight:700;background:#f5f9fe;cursor:pointer;margin:8px 0}
+  .design-drop.drag{background:#e3edfa;border-color:var(--accent)}
+  .design-drop small{display:block;font-weight:400;color:var(--muted);margin-top:4px}
+  .design-file{display:flex;align-items:center;gap:6px;min-width:0;font-size:13px;color:var(--accent);font-weight:700}
+  .design-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .design-file small{color:var(--muted);font-weight:400;white-space:nowrap}
+  .dz-pdf{position:absolute;inset:0;width:100%;height:100%;border:0;display:none;background:#fff}
+  .dz-empty .btn{margin-top:8px}
   @media print{ #tab-design{ display:none !important; } }
   .map-svg .map-line{pointer-events:auto;cursor:pointer;fill:none;stroke-linejoin:round;stroke-linecap:round}
   .map-line-label{position:absolute;transform:translate(-50%,-50%);z-index:3;cursor:pointer;pointer-events:auto}
@@ -1233,8 +1241,11 @@
         <div class="row"><h3 style="margin:0;color:var(--accent)">図面の入替・編集</h3><div class="spacer"></div>
           <button class="btn sm" id="design-save" onclick="saveDesign()">💾 保存</button></div>
         <p class="hint">毎年変わる図面はここで入れ替えます。各行の「画像URL」を差し替えるか、画像ファイル（design/map1.jpg など）をリポジトリに同名で上げ直せば更新できます。タブ名も変更できます。</p>
+        <div class="design-drop" id="design-drop" onclick="designPickFiles(-1)">📎 ここに画像・PDFをドロップすると、図面（上のタブ）が1つずつ増えます
+          <small>クリックしてファイルを選ぶこともできます。JPEG・PNG・GIF・WebP・PDF、1件20MBまで。追加すると自動で保存されます。ファイルは公開リンクを作らずに保管し、IDとパスワードでログインした人だけが見られます。</small></div>
+        <input type="file" id="design-file" accept="image/jpeg,image/png,image/gif,image/webp,application/pdf,.pdf" multiple style="display:none" onchange="designAddFiles(this.files);this.value=''">
         <div id="design-list" style="margin-top:8px"></div>
-        <div class="row" style="margin-top:8px"><button class="btn sec sm" onclick="designAddRow()">＋ 図面を追加</button></div>
+        <div class="row" style="margin-top:8px"><button class="btn sec sm" onclick="designAddRow()">＋ 図面を追加（URLで指定）</button></div>
       </div>
 
       <div class="card">
@@ -1248,6 +1259,7 @@
         </div>
         <div class="dz-stage" id="dz-stage">
           <img class="dz-img" id="dz-img" alt="設計図" draggable="false">
+          <iframe class="dz-pdf" id="dz-pdf" title="図面（PDF）"></iframe>
           <div class="dz-empty" id="dz-empty">図面を読み込み中…</div>
         </div>
         <p class="hint">※ 図面が表示されない場合は、画像ファイルがまだアップロードされていない可能性があります（design フォルダに map1.jpg〜map8.jpg）。</p>
@@ -5782,9 +5794,15 @@ let DESIGN_EDIT_OPEN = false;
 let dzScale=1, dzX=0, dzY=0, dzNat={w:0,h:0}, dzDrag=null;
 
 function designList(){ return (DESIGN_SAVED && DESIGN_SAVED.length) ? DESIGN_SAVED : DEFAULT_DESIGN; }
+// 1件分を整える。URLで指定した図面 {title,url} と、アップロードした図面 {title,fileId,fileName,mime,size} の2種類
+function designClean(d){
+  const o = {title:(d && d.title)||'', url:(d && d.url)||''};
+  if(d && d.fileId){ o.url=''; o.fileId=String(d.fileId); o.fileName=d.fileName||''; o.mime=d.mime||''; o.size=Number(d.size)||0; }
+  return o;
+}
 // データ読込時：保存値（または既定）から作業用リストを作り直す
 function renderDesign(){
-  DESIGN = designList().map(function(d){ return {title:d.title||'', url:d.url||''}; });
+  DESIGN = designList().map(designClean);
   if(DESIGN_CUR>=DESIGN.length) DESIGN_CUR = 0;
   renderDesignUI();
 }
@@ -5800,19 +5818,125 @@ function renderDesignUI(){
   loadDesignImage();
 }
 function selectDesign(i){ DESIGN_CUR=i; renderDesignUI(); }
+let DESIGN_BLOBS = {};   // アップロード図面の表示用（fileId → {url,mime}）。この端末のメモリ内だけ
+let DESIGN_LOAD_SEQ = 0;
+function designIsPdf(d){ return !!(d && ((d.mime||'').indexOf('pdf')>=0 || /\.pdf$/i.test(d.fileName||d.url||''))); }
+function designShowMode(pdf){
+  const img=document.getElementById('dz-img'), fr=document.getElementById('dz-pdf'), st=document.getElementById('dz-stage');
+  if(fr && !pdf){ fr.style.display='none'; fr.removeAttribute('src'); }
+  if(img && pdf) img.style.display='none';
+  if(st) st.style.cursor = pdf ? 'default' : '';
+  document.querySelectorAll('.dz-bar button').forEach(function(b){ b.style.display = pdf ? 'none' : ''; });
+}
+async function designFetchBlob(d){
+  if(DESIGN_BLOBS[d.fileId]) return {ok:true, url:DESIGN_BLOBS[d.fileId].url, mime:DESIGN_BLOBS[d.fileId].mime};
+  if(DEMO) return {ok:false, error:'デモ画面ではアップロードした図面は表示できません'};
+  if(!AUTH_TOKEN) return {ok:false, error:'login'};
+  let r; try{ r = await noticeFileApi({action:'getDesignFile', id:d.fileId}); }catch(e){ return {ok:false, error:'通信できませんでした'}; }
+  if(!r || !r.ok) return {ok:false, error:(r && r.error==='login') ? 'login' : ((r && (r.message||r.error)) || '表示できませんでした')};
+  const bin = atob(r.dataB64); const bytes = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+  const mime = r.mime || d.mime || 'application/octet-stream';
+  const url = URL.createObjectURL(new Blob([bytes], {type:mime}));
+  DESIGN_BLOBS[d.fileId] = {url:url, mime:mime};
+  return {ok:true, url:url, mime:mime};
+}
+async function designLogin(){ if(await reloginPrompt('アップロードした図面は、IDとパスワードでログインした人だけが見られます。IDとパスワードを入れてください（ログアウトは不要です）')) loadDesignImage(); }
 function loadDesignImage(){
-  const img=document.getElementById('dz-img'), empty=document.getElementById('dz-empty'), ttl=document.getElementById('dz-title'), open=document.getElementById('dz-open');
+  const img=document.getElementById('dz-img'), fr=document.getElementById('dz-pdf'), empty=document.getElementById('dz-empty'), ttl=document.getElementById('dz-title'), open=document.getElementById('dz-open');
   if(!img) return;
+  const seq = ++DESIGN_LOAD_SEQ;
   const d=DESIGN[DESIGN_CUR];
   if(ttl) ttl.textContent = d ? (d.title||'') : '';
-  if(open) open.href = d && d.url ? d.url : '#';
-  if(!d || !d.url){ img.style.display='none'; if(empty){ empty.style.display='flex'; empty.textContent='図面が設定されていません。'; } return; }
-  if(empty){ empty.style.display='flex'; empty.textContent='図面を読み込み中…'; }
-  img.style.display='none';
-  img.onload=function(){ dzNat={w:img.naturalWidth,h:img.naturalHeight}; img.style.display='block'; if(empty) empty.style.display='none'; dzReset(); };
-  img.onerror=function(){ img.style.display='none'; if(empty){ empty.style.display='flex'; empty.textContent='図面を表示できませんでした（画像ファイル '+ (d.url) +' がまだアップロードされていない可能性があります）。'; } };
-  img.src=d.url;
+  if(open){ open.href = (d && d.url) ? d.url : '#'; open.onclick = (d && d.fileId) ? function(e){ e.preventDefault(); designOpenTab(d); } : null; }
+  function showEmpty(html){ img.style.display='none'; if(fr) fr.style.display='none'; if(empty){ empty.style.display='flex'; empty.innerHTML=html; } }
+  if(!d || (!d.url && !d.fileId)){ designShowMode(false); showEmpty('図面が設定されていません。'); return; }
+  const pdf = designIsPdf(d);
+  designShowMode(pdf);
+  showEmpty('図面を読み込み中…');
+  function showUrl(url){
+    if(pdf){ if(fr){ fr.src = url; fr.style.display='block'; } if(empty) empty.style.display='none'; return; }
+    img.onload=function(){ if(seq!==DESIGN_LOAD_SEQ) return; dzNat={w:img.naturalWidth,h:img.naturalHeight}; img.style.display='block'; if(empty) empty.style.display='none'; dzReset(); };
+    img.onerror=function(){ if(seq!==DESIGN_LOAD_SEQ) return; showEmpty(d.fileId ? '図面を表示できませんでした。' : ('図面を表示できませんでした（画像ファイル '+esc(d.url)+' がまだアップロードされていない可能性があります）。')); };
+    img.src=url;
+  }
+  if(!d.fileId){ showUrl(d.url); return; }
+  designFetchBlob(d).then(function(r){
+    if(seq!==DESIGN_LOAD_SEQ) return;
+    if(r.ok) showUrl(r.url);
+    else if(r.error==='login') showEmpty('<div>この図面は、IDとパスワードでログインした人だけが見られます。<br><button type="button" class="btn sm" onclick="designLogin()">ログインして表示</button></div>');
+    else showEmpty('図面を表示できませんでした：'+esc(r.error));
+  });
 }
+// 「別タブで開く」（アップロード図面）
+async function designOpenTab(d){
+  let w = null; try{ w = window.open('', '_blank'); }catch(_){}
+  const title = d.title || d.fileName || '図面';
+  noticeTabWrite(w, title, '<div class="msg">図面を読み込んでいます…</div>');
+  let r = await designFetchBlob(d);
+  if(!r.ok && r.error==='login'){
+    noticeTabWrite(w, title, '<div class="msg"><h1>ログインの確認が必要です</h1>このタブはそのままにして、ボードの画面でIDとパスワードを入れてください。入れると、このタブに図面が表示されます。</div>');
+    if(await reloginPrompt('図面を開くには、IDとパスワードを入れてください（ログアウトは不要です）')) r = await designFetchBlob(d);
+  }
+  if(!r.ok){ if(!noticeTabWrite(w, title, '<div class="msg"><h1>図面を開けませんでした</h1>'+esc(r.error==='login'?'ログインが確認できませんでした':r.error)+'</div>')) toast('図面を開けませんでした'); return; }
+  const fname = d.fileName || title;
+  const inner = (r.mime||'').indexOf('pdf')>=0
+    ? '<iframe src="'+r.url+'" title="'+esc(fname)+'"></iframe>'
+    : '<div style="height:calc(100% - 38px);overflow:auto;background:#eef2f7;text-align:center"><img src="'+r.url+'" alt="'+esc(fname)+'" style="max-width:100%;height:auto"></div>';
+  if(!noticeTabWrite(w, title, '<div class="bar"><span>📐 '+esc(title)+'</span><a href="'+r.url+'" download="'+esc(fname)+'">ダウンロード</a></div>'+inner)){
+    const a=document.createElement('a'); a.href=r.url; a.download=fname; document.body.appendChild(a); a.click(); a.remove();
+  }
+}
+// 画像・PDFを追加（replaceIdx>=0 ならその行のファイルを差し替え）。送ったら一覧を自動保存
+let DESIGN_PICK_IDX = -1, DESIGN_BUSY = false;
+function designPickFiles(idx){ DESIGN_PICK_IDX = (idx==null?-1:idx); const inp=document.getElementById('design-file'); if(inp){ inp.multiple = (DESIGN_PICK_IDX<0); inp.click(); } }
+async function designAddFiles(list){
+  const arr = Array.prototype.slice.call(list||[]); const idx = DESIGN_PICK_IDX; DESIGN_PICK_IDX = -1;
+  if(!arr.length) return;
+  if(READONLY){ toast('閲覧モードのため追加できません'); return; }
+  if(DEMO){ toast('デモ画面では図面を追加できません'); return; }
+  if(DESIGN_BUSY){ toast('前の図面を送信中です。少しお待ちください'); return; }
+  if(!AUTH_TOKEN && !(await reloginPrompt('図面の追加は、IDとパスワードでログインした人だけができます。IDとパスワードを入れてください'))) return;
+  const ok = arr.filter(function(f){
+    const good = /^image\/(jpeg|png|gif|webp)$/i.test(f.type||'') || /pdf/i.test(f.type||'') || /\.(jpe?g|png|gif|webp|pdf)$/i.test(f.name||'');
+    if(!good){ toast('画像（JPEG・PNG・GIF・WebP）かPDFだけ追加できます：'+f.name); return false; }
+    if(f.size > 20*1024*1024){ toast('20MBを超えるため追加できません：'+f.name); return false; }
+    return true;
+  });
+  if(!ok.length) return;
+  DESIGN_BUSY = true;
+  let added = 0;
+  try{
+    for(let i=0;i<ok.length;i++){
+      const f = ok[i];
+      toast('図面を送信中…（'+(i+1)+'/'+ok.length+'）'+f.name);
+      const b64 = await fileToB64(f);
+      let r = await noticeFileApi({action:'uploadDesignFile', name:f.name, dataB64:b64});
+      if(r && r.error==='login'){
+        if(!(await reloginPrompt('ログインの有効期限が切れています。IDとパスワードを入れ直すと、そのまま図面を追加します'))) break;
+        r = await noticeFileApi({action:'uploadDesignFile', name:f.name, dataB64:b64});
+      }
+      if(!r || !r.ok){ alert('「'+f.name+'」を追加できませんでした：'+((r && (r.message||r.error)) || '')); continue; }
+      const item = {title:(f.name||'図面').replace(/\.[^.]+$/, '').slice(0,40), url:'', fileId:r.id, fileName:r.name, mime:r.mime, size:r.size};
+      if(idx>=0 && DESIGN[idx]){ item.title = DESIGN[idx].title || item.title; DESIGN[idx] = item; DESIGN_CUR = idx; }
+      else { DESIGN.push(item); DESIGN_CUR = DESIGN.length-1; }
+      added++;
+    }
+  }catch(e){ alert('図面を追加できませんでした：'+(e && e.message ? e.message : e)); }
+  finally{ DESIGN_BUSY = false; }
+  if(added){ renderDesignUI(); await saveDesign(); }
+}
+// 編集パネルへのドラッグ＆ドロップ
+(function(){
+  function setup(){
+    const box = document.getElementById('design-drop');
+    if(!box || box._dnd) return; box._dnd = true;
+    ['dragenter','dragover'].forEach(function(t){ box.addEventListener(t, function(e){ if(e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types||[],'Files')>=0){ e.preventDefault(); box.classList.add('drag'); } }); });
+    ['dragleave','drop'].forEach(function(t){ box.addEventListener(t, function(){ box.classList.remove('drag'); }); });
+    box.addEventListener('drop', function(e){ if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length){ e.preventDefault(); DESIGN_PICK_IDX = -1; designAddFiles(e.dataTransfer.files); } });
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', setup); else setup();
+})();
 function dzApply(){ const img=document.getElementById('dz-img'); if(img) img.style.transform='translate('+dzX+'px,'+dzY+'px) scale('+dzScale+')'; }
 function dzFitScale(){ const st=document.getElementById('dz-stage'); if(!st||!dzNat.w) return 1; return Math.min(st.clientWidth/dzNat.w, st.clientHeight/dzNat.h); }
 function dzReset(){ const st=document.getElementById('dz-stage'); if(!st||!dzNat.w) return; const fit=dzFitScale(); dzScale=fit; dzX=(st.clientWidth-dzNat.w*fit)/2; dzY=(st.clientHeight-dzNat.h*fit)/2; dzApply(); }
@@ -5864,21 +5988,25 @@ function toggleDesignEdit(){ DESIGN_EDIT_OPEN=!DESIGN_EDIT_OPEN; const p=documen
 function renderDesignEditList(){
   const el=document.getElementById('design-list'); if(!el) return;
   el.innerHTML = DESIGN.map(function(d,i){
+    const src = d.fileId
+      ? '<div class="design-file">'+(designIsPdf(d)?'📄':'🖼')+' <span>'+esc(d.fileName||'アップロードした図面')+'</span>'+(d.size?'<small>'+fmtFileSize(d.size)+'</small>':'')+'</div>'
+      : '<input value="'+esc(d.url||'')+'" placeholder="画像URL（例：design/map1.jpg）" onchange="designSet('+i+',\'url\',this.value)">';
     return '<div class="design-row">'
       + '<input value="'+esc(d.title||'')+'" placeholder="タブ名（題名）" onchange="designSet('+i+',\'title\',this.value)">'
-      + '<input value="'+esc(d.url||'')+'" placeholder="画像URL（例：design/map1.jpg）" onchange="designSet('+i+',\'url\',this.value)">'
+      + src
       + '<div class="drbtns"><button type="button" onclick="designMove('+i+',-1)">↑</button><button type="button" onclick="designMove('+i+',1)">↓</button>'
+      + '<button type="button" onclick="designPickFiles('+i+')" title="画像・PDFに差し替え">📎差替</button>'
       + '<button type="button" class="del" onclick="designDel('+i+')">削除</button></div>'
       + '</div>';
   }).join('');
 }
 function designSet(i,k,v){ DESIGN[i][k]=v; if(k==='url'&&i===DESIGN_CUR) loadDesignImage(); if(k==='title'){ const nav=document.getElementById('design-subnav'); if(nav){ const btns=nav.querySelectorAll('.map-subbtn'); if(btns[i]) btns[i].textContent=v||('図面'+(i+1)); } } }
 function designMove(i,dir){ const j=i+dir; if(j<0||j>=DESIGN.length) return; const t=DESIGN[i]; DESIGN[i]=DESIGN[j]; DESIGN[j]=t; if(DESIGN_CUR===i)DESIGN_CUR=j; else if(DESIGN_CUR===j)DESIGN_CUR=i; renderDesignUI(); }
-function designDel(i){ if(!confirm('この図面を一覧から削除しますか？（画像ファイル自体は消えません）')) return; DESIGN.splice(i,1); if(DESIGN_CUR>=DESIGN.length)DESIGN_CUR=Math.max(0,DESIGN.length-1); renderDesignUI(); }
+function designDel(i){ if(!confirm(DESIGN[i] && DESIGN[i].fileId ? 'この図面を一覧から削除しますか？（「保存」を押すと確定します。アップロードしたファイルは後でゴミ箱に移ります）' : 'この図面を一覧から削除しますか？（画像ファイル自体は消えません）')) return; DESIGN.splice(i,1); if(DESIGN_CUR>=DESIGN.length)DESIGN_CUR=Math.max(0,DESIGN.length-1); renderDesignUI(); }
 function designAddRow(){ DESIGN.push({title:'新しい図面', url:''}); renderDesignUI(); }
 async function saveDesign(){
   if(READONLY){ toast('閲覧モードのため編集できません'); return; }
-  const maps=DESIGN.map(function(d){ return {title:(d.title||'').trim(), url:(d.url||'').trim()}; });
+  const maps=DESIGN.map(function(d){ const o = designClean(d); o.title = (o.title||'').trim(); o.url = (o.url||'').trim(); return o; });
   const sub={year:'__DESIGN__', company:'maps', doc:'list', status:'', date:'', link:'', note:JSON.stringify({maps:maps})};
   if(DESIGN_ROW!=null) sub.row=DESIGN_ROW;
   const btn=document.getElementById('design-save'); if(btn){ btn.disabled=true; btn.textContent='保存中...'; }
