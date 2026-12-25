@@ -81,6 +81,19 @@
   .ni-file .nf-x{border:none;background:none;color:var(--bad);font-size:15px;cursor:pointer;padding:0 0 0 4px;line-height:1}
   .notice-compose.drag{outline:2px dashed var(--accent);outline-offset:2px;background:#eef4fc}
   #notice-pending{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .perm-tbl{border-collapse:collapse;font-size:13px;min-width:100%}
+  .perm-tbl th,.perm-tbl td{border:1px solid #d6dde6;padding:4px 6px;text-align:center;white-space:nowrap}
+  .perm-tbl thead th{background:#eef3f9;font-size:12px}
+  .perm-tbl td.pr-name{text-align:left;font-weight:700;min-width:120px}
+  .perm-tbl td.pr-name input{width:120px;font-size:13px;padding:3px 5px;border:1px solid #c9d3df;border-radius:6px;font-weight:700;font-family:inherit}
+  .perm-tbl .pr-used{display:block;font-weight:400;font-size:11px;color:var(--muted)}
+  .pc{display:inline-block;min-width:44px;border:1px solid transparent;border-radius:6px;padding:3px 4px;font-weight:800;cursor:pointer;font-family:inherit;font-size:13px}
+  .pc.edit{background:#e3f5e8;color:#1a7f37;border-color:#a7dcb5}
+  .pc.view{background:#e5eefb;color:#1f5fa8;border-color:#a9c4ec}
+  .pc.hidden{background:#f2f4f7;color:#8a94a0;border-color:#dde2e8}
+  .pc.fixed{cursor:default;opacity:.75}
+  .pc.changed{outline:2px solid #f0a020;outline-offset:1px}
+  .perm-tbl .pr-del{border:1px solid #e6b4b0;background:#fff;color:var(--bad);border-radius:6px;padding:2px 8px;font-size:12px;cursor:pointer;font-family:inherit}
   .notice-search{display:flex;align-items:center;gap:8px;margin:12px 0 8px;padding:6px 10px;border:1px solid #c9d3df;border-radius:10px;background:#fff}
   .notice-search .ns-ic{font-size:15px;opacity:.7}
   .notice-search input{flex:1;min-width:0;border:none;outline:none;font-size:15px;padding:6px 2px;font-family:inherit;background:transparent}
@@ -1609,9 +1622,17 @@
           </table>
         </div>
       </div>
-      <div class="card">
-        <h3 style="margin:0 0 8px">役割（権限）でできること</h3>
-        <div id="acct-roles-help" class="acct-roles-help"></div>
+      <div class="card" id="perm-card">
+        <div class="row">
+          <h2 style="margin:0">役割ごとの権限（タブごとに 編集／閲覧／非表示）</h2>
+          <div class="spacer"></div>
+          <button class="btn sec sm" onclick="permAddRole()">＋ 役割を追加</button>
+          <button class="btn sec sm" onclick="permReset()">初期値に戻す</button>
+          <button class="btn sm" id="perm-save" onclick="permSave()" disabled>保存</button>
+        </div>
+        <p class="hint">マスを押すたびに <b style="color:#1a7f37">◎編集</b> → <b style="color:#1f5fa8">○閲覧</b> → <b style="color:#8a94a0">✕非表示</b> と切り替わります。変えたら「保存」を押してください（全員の画面に、次に開いた時から反映されます）。管理者はいつも全タブ編集できます（変更不可）。⚙設定タブは管理者だけです。追加した役割は、上の表でアカウントに割り当てられます。</p>
+        <div class="tbl-wrap"><table class="perm-tbl"><thead id="perm-head"></thead><tbody id="perm-body"></tbody></table></div>
+        <div id="perm-msg" class="hint" style="margin-top:6px"></div>
       </div>
     </section>
   </main>
@@ -1833,7 +1854,7 @@ const ROLE_HELP = {
 function tabAccess(tab){
   // 設定（アカウント管理）はサーバー認証が有効な管理者のときだけ表示（旧GAS暫定ログインでは非表示）
   if(tab==='accounts'){ return (ROLE==='admin' && AUTH_TOKEN) ? 'edit' : 'hidden'; }
-  const r=ROLE_TABS[ROLE]||ROLE_TABS.admin; return (r[tab]!==undefined)?r[tab]:r._default;
+  const r=ROLE_TABS[ROLE]||{_default:'hidden'}; return (r[tab]!==undefined)?r[tab]:(r._default||'hidden');
 }
 function isAdmin(){ return ROLE==='admin'; }
 const DEMO = GAS_URL.indexOf('PASTE') >= 0;         // true ならGAS無しでもメモリ内サンプルで動作
@@ -2634,6 +2655,7 @@ async function loadData(){
     EVENTS = (res.events && typeof res.events==='object') ? res.events : {today:[], week:[]};
     NOTICES = Array.isArray(res.notices) ? res.notices : [];
     authAfterList(res);
+    applyServerRoles(res);
     MAPPOINTS = Array.isArray(res.mapPoints) ? res.mapPoints : [];
     SHIFTS = Array.isArray(res.shifts) ? res.shifts : [];
     // 勤務予定表の初期選択（年度＝config.yearから解析、月＝今日が対象月ならその月、外なら11月）
@@ -6673,13 +6695,103 @@ async function routeSave(showToast){
   else{ toast('路線図の保存に失敗しました'+(res&&res.error?'：'+res.error:'')); }
 }
 
+/*──────── 役割ごとの権限（2026-12-25）：サーバーの表で決まる。画面はそれを受け取って使う ────────*/
+// 一覧の読み込み時：自分の役割の権限・役割の名前をサーバーから受け取る
+function applyServerRoles(res){
+  if(!res || DEMO) return;
+  if(res.roleLabels && typeof res.roleLabels==='object') Object.keys(res.roleLabels).forEach(function(k){ ROLE_LABELS[k] = res.roleLabels[k]; });
+  if(Array.isArray(res.roleOrder) && res.roleOrder.length){ ROLE_ORDER.length = 0; res.roleOrder.forEach(function(k){ ROLE_ORDER.push(k); }); }
+  if(res.myTabs && typeof res.myTabs==='object' && ROLE && res.myRole===ROLE){
+    const before = JSON.stringify(ROLE_TABS[ROLE]||null);
+    ROLE_TABS[ROLE] = res.myTabs;
+    try{ localStorage.setItem('josetsu_role_tabs', JSON.stringify({role:ROLE, tabs:res.myTabs})); }catch(_){}
+    if(before !== JSON.stringify(res.myTabs)) applyRoleUi();
+  }
+}
+// 前回受け取った権限を起動直後から使う（読み込みが終わるまでの間のちらつき防止）
+(function(){ try{ const o = JSON.parse(localStorage.getItem('josetsu_role_tabs')||'null'); if(o && o.role && o.tabs && o.role!=='admin') ROLE_TABS[o.role] = o.tabs; }catch(_){} })();
+
+let PERM = null;        // {tabs:[[id,名]], roles:[{id,label,custom,fixed,tabs,used}], defaults}
+let PERM_ORIG = '';     // 保存済みの内容（変更の有無を見る）
+const PERM_NEXT = {edit:'view', view:'hidden', hidden:'edit'};
+const PERM_TXT = {edit:'◎編集', view:'○閲覧', hidden:'✕'};
+async function permLoad(){
+  const body = document.getElementById('perm-body'); if(!body) return;
+  if(!isAdmin()){ body.innerHTML = '<tr><td class="empty">管理者のみ表示できます。</td></tr>'; return; }
+  body.innerHTML = '<tr><td class="empty" style="border:none">読み込み中…</td></tr>';
+  const r = await callApi({action:'getRoleConfig'});
+  if(!(r && r.ok && Array.isArray(r.roles))){ body.innerHTML = '<tr><td class="empty" style="border:none">権限の設定を取得できませんでした'+(r&&r.error?'（'+esc(r.error)+'）':'')+'</td></tr>'; return; }
+  permSet(r);
+}
+function permSet(r){
+  PERM = {tabs:r.tabs, roles:r.roles.map(function(x){ return {id:x.id, label:x.label, custom:!!x.custom, fixed:!!x.fixed, used:x.used||0, tabs:Object.assign({}, x.tabs)}; }), defaults:r.defaults||{}};
+  PERM_ORIG = JSON.stringify(permPayload());
+  r.roles.forEach(function(x){ ROLE_LABELS[x.id] = x.label; });
+  ROLE_ORDER.length = 0; r.roles.forEach(function(x){ ROLE_ORDER.push(x.id); });
+  permRender();
+}
+function permPayload(){ return PERM ? PERM.roles.filter(function(x){ return !x.fixed; }).map(function(x){ const t={}; PERM.tabs.forEach(function(bt){ t[bt[0]] = x.tabs[bt[0]]||'hidden'; }); return {id:x.id, label:x.label, tabs:t}; }) : []; }
+function permDirty(){ return PERM && JSON.stringify(permPayload()) !== PERM_ORIG; }
+function permRender(){
+  const head = document.getElementById('perm-head'), body = document.getElementById('perm-body'); if(!head||!body||!PERM) return;
+  let orig = {}; try{ JSON.parse(PERM_ORIG).forEach(function(x){ orig[x.id] = x; }); }catch(_){}
+  head.innerHTML = '<tr><th>役割</th>'+PERM.tabs.map(function(bt){ return '<th>'+esc(bt[1])+'</th>'; }).join('')+'<th></th></tr>';
+  body.innerHTML = PERM.roles.map(function(x, i){
+    const name = (x.custom ? '<input value="'+esc(x.label)+'" maxlength="20" data-i="'+i+'" class="pr-label">' : esc(x.label))
+      + '<span class="pr-used">'+(x.used ? 'アカウント '+x.used+'件' : '使用なし')+'</span>';
+    const cells = PERM.tabs.map(function(bt){
+      const v = x.fixed ? 'edit' : (x.tabs[bt[0]]||'hidden');
+      const ch = (!x.fixed && orig[x.id] && orig[x.id].tabs[bt[0]] !== v) || (!x.fixed && !orig[x.id]);
+      return '<td><button type="button" class="pc '+v+(x.fixed?' fixed':'')+(ch?' changed':'')+'" data-i="'+i+'" data-t="'+bt[0]+'"'+(x.fixed?' disabled':'')+'>'+PERM_TXT[v]+'</button></td>';
+    }).join('');
+    const del = x.custom ? '<button type="button" class="pr-del" data-i="'+i+'"'+(x.used?' disabled title="使っているアカウントがあるため消せません"':'')+'>削除</button>' : (x.fixed ? '<span class="hint" style="margin:0">固定</span>' : '');
+    return '<tr><td class="pr-name">'+name+'</td>'+cells+'<td>'+del+'</td></tr>';
+  }).join('');
+  body.querySelectorAll('.pc:not(.fixed)').forEach(function(b){ b.onclick = function(){ const x = PERM.roles[+b.dataset.i]; x.tabs[b.dataset.t] = PERM_NEXT[x.tabs[b.dataset.t]||'hidden']; permRender(); }; });
+  body.querySelectorAll('.pr-label').forEach(function(inp){ inp.oninput = function(){ PERM.roles[+inp.dataset.i].label = inp.value; permMark(); }; });
+  body.querySelectorAll('.pr-del:not([disabled])').forEach(function(b){ b.onclick = function(){ const x = PERM.roles[+b.dataset.i]; if(!confirm('役割「'+x.label+'」を削除します（「保存」で確定）。よろしいですか？')) return; PERM.roles.splice(+b.dataset.i,1); permRender(); }; });
+  permMark();
+}
+function permMark(){
+  const d = permDirty();
+  const btn = document.getElementById('perm-save'); if(btn) btn.disabled = !d;
+  const m = document.getElementById('perm-msg'); if(m) m.innerHTML = d ? '<span style="color:#b86e00;font-weight:700">変更があります。「保存」を押すと反映されます（オレンジ枠が変えたマス）。</span>' : '';
+}
+function permAddRole(){
+  if(!PERM){ toast('権限の設定を読み込み中です'); return; }
+  const name = (prompt('追加する役割の名前（例：除雪センター2、協力会社）') || '').trim();
+  if(!name) return;
+  if(PERM.roles.some(function(x){ return x.label===name; })){ toast('同じ名前の役割があります'); return; }
+  let id; do{ id = 'r_' + Math.random().toString(36).slice(2, 8); }while(PERM.roles.some(function(x){ return x.id===id; }));
+  const tabs = {}; PERM.tabs.forEach(function(bt){ tabs[bt[0]] = 'hidden'; });
+  PERM.roles.push({id:id, label:name.slice(0,20), custom:true, used:0, tabs:tabs});
+  permRender();
+  toast('役割「'+name+'」を追加しました。マスで権限を決めて「保存」を押してください');
+}
+async function permSave(){
+  if(!permDirty()) return;
+  if(!AUTH_TOKEN){ reloginPrompt('権限の変更は、IDとパスワードでログインした管理者だけができます'); return; }
+  const btn = document.getElementById('perm-save'); if(btn){ btn.disabled = true; btn.textContent = '保存中…'; }
+  let r = null; try{ r = await gasFetch({action:'saveRoleConfig', config:{roles:permPayload()}}); }catch(e){ r = {ok:false, error:'通信できませんでした'}; }
+  if(btn) btn.textContent = '保存';
+  if(r && r.ok){ permSet(r); toast('権限を保存しました（全員の画面に、次に開いた時から反映）'); renderAccountsTableOnly(); }
+  else { permMark(); alert('保存できませんでした：'+((r&&r.error)||'')); }
+}
+async function permReset(){
+  if(!confirm('役割ごとの権限を、最初の設定に戻します（追加した役割も消えます）。よろしいですか？')) return;
+  if(!AUTH_TOKEN){ reloginPrompt('権限の変更は、IDとパスワードでログインした管理者だけができます'); return; }
+  let r = null; try{ r = await gasFetch({action:'resetRoleConfig'}); }catch(e){ r = {ok:false, error:'通信できませんでした'}; }
+  if(r && r.ok){ permSet(r); toast('最初の設定に戻しました'); renderAccountsTableOnly(); }
+  else alert('戻せませんでした：'+((r&&r.error)||''));
+}
+function renderAccountsTableOnly(){ renderAccounts(); }   // アカウント一覧（役割名）も描き直す
+
 /*──────── アカウント設定（管理者のみ・パスワードはサーバー側に保存） ────────*/
 let ACCOUNTS = [];          // 管理者が編集するアカウント一覧（パスワードは含まない）
 let editingAcctId = null;
 function acctQ(v){ return String(v).replace(/'/g, "\\'"); }
 async function renderAccounts(){
-  const help = document.getElementById('acct-roles-help');
-  if(help){ help.innerHTML = ROLE_ORDER.map(function(r){ return '<div>・<b>'+esc(ROLE_LABELS[r])+'</b>：'+esc(ROLE_HELP[r]||'')+'</div>'; }).join(''); }
+  permLoad();
   const body = document.getElementById('acct-body');
   if(!body) return;
   if(!isAdmin()){ body.innerHTML = '<tr><td colspan="5" class="empty" style="border:none">管理者のみ表示できます。</td></tr>'; return; }
