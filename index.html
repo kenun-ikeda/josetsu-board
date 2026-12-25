@@ -4299,26 +4299,57 @@ function noticeLoginExpired(r){
   if(confirm('ログインの有効期限が切れています（ログインは12時間有効です）。\n添付ファイルを使うには、ログインし直してください。\n\n今すぐログイン画面に移りますか？（入力中の内容は消えます）')) logout();
   return true;
 }
+// 新しいタブの中に表示を書く（失敗してもタブは閉じず、理由をそのタブに出す）
+function noticeTabWrite(w, title, html){
+  if(!w || w.closed) return false;
+  try{
+    w.document.open();
+    w.document.write('<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+'</title>'
+      + '<style>html,body{margin:0;height:100%;font-family:sans-serif;background:#f4f6f9;color:#1a2430}.msg{max-width:640px;margin:40px auto;padding:20px 24px;background:#fff;border:1px solid #d6dde6;border-radius:12px;line-height:1.8}'
+      + '.msg h1{font-size:18px;margin:0 0 10px}.bar{display:flex;align-items:center;gap:12px;padding:8px 12px;background:#1f4e79;color:#fff;font-size:14px}.bar a{color:#fff;font-weight:700}.bar span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}iframe{border:0;width:100%;height:calc(100% - 38px);display:block}</style></head><body>'
+      + html + '</body></html>');
+    w.document.close();
+    return true;
+  }catch(_){ return false; }
+}
 async function openNoticeFile(id, name){
   if(!noticeFileReady()) return;
+  const title = name || '添付.pdf';
   // 先に新しいタブを開いておく（待ったあとに開くとブロックされるため）
   let w = null;
   try{ w = window.open('', '_blank'); }catch(_){}
-  if(w){ try{ w.document.title = name||'添付'; w.document.body.innerHTML = '<p style="font-family:sans-serif;padding:20px;color:#555">PDFを読み込んでいます…</p>'; }catch(_){} }
-  else toast('PDFを読み込んでいます…');
+  if(!noticeTabWrite(w, title, '<div class="msg">PDFを読み込んでいます…<br><small>（大きいファイルは少し時間がかかります）</small></div>')) toast('PDFを読み込んでいます…');
+  let r = null;
   try{
-    const r = await noticeFileApi({action:'getNoticeFile', id:id});
-    if(noticeLoginExpired(r)){ if(w && !w.closed) w.close(); return; }
-    if(!r || !r.ok) throw new Error((r && (r.message||r.error)) || '開けませんでした');
+    r = await noticeFileApi({action:'getNoticeFile', id:id});
+  }catch(e){
+    r = {ok:false, error:'通信できませんでした（'+(e && e.message ? e.message : e)+'）'};
+  }
+  if(r && r.error==='login'){
+    const msg = '<div class="msg"><h1>ログインの有効期限が切れています</h1>添付のPDFは、ボードにログインしている人だけが開けます（ログインは12時間有効です）。<br>'
+      + 'このタブを閉じて、ボードの画面右上の「ログアウト」を押し、IDとパスワードでログインし直してから、もう一度PDFを押してください。</div>';
+    if(!noticeTabWrite(w, title, msg)) noticeLoginExpired(r);
+    else toast('ログインの有効期限が切れています。ログインし直してください');
+    return;
+  }
+  if(!r || !r.ok){
+    const em = (r && (r.message||r.error)) || '開けませんでした';
+    if(!noticeTabWrite(w, title, '<div class="msg"><h1>PDFを開けませんでした</h1>'+esc(em)+'</div>')) toast('PDFを開けませんでした：'+em);
+    return;
+  }
+  try{
     const bin = atob(r.dataB64); const bytes = new Uint8Array(bin.length);
     for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
     const url = URL.createObjectURL(new Blob([bytes], {type:'application/pdf'}));
-    if(w && !w.closed){ w.location.href = url; }
-    else { const a=document.createElement('a'); a.href=url; a.download=r.name||name||'添付.pdf'; document.body.appendChild(a); a.click(); a.remove(); }
-    setTimeout(function(){ URL.revokeObjectURL(url); }, 10*60*1000);
+    const fname = r.name || title;
+    const shown = noticeTabWrite(w, fname,
+      '<div class="bar"><span>📄 '+esc(fname)+'</span><a href="'+url+'" download="'+esc(fname)+'">ダウンロード</a></div>'
+      + '<iframe src="'+url+'" title="'+esc(fname)+'"></iframe>');
+    if(!shown){ const a=document.createElement('a'); a.href=url; a.download=fname; document.body.appendChild(a); a.click(); a.remove(); }
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 30*60*1000);
   }catch(e){
-    if(w && !w.closed) w.close();
-    toast('PDFを開けませんでした：'+(e && e.message ? e.message : e));
+    const em = (e && e.message ? e.message : String(e));
+    if(!noticeTabWrite(w, title, '<div class="msg"><h1>PDFを開けませんでした</h1>'+esc(em)+'</div>')) toast('PDFを開けませんでした：'+em);
   }
 }
 // 投稿欄へのドラッグ＆ドロップで添付
